@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { fetchAppSettings, notifyEmployees, supabase, type Employee } from "../lib/supabase";
 import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
+import { autoPlan, type PlanExclusion, type ShiftKind } from "../lib/autoPlan";
 import {
   monthDaysMatching,
   mergeUniqueDates,
@@ -219,6 +220,15 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   const [pendingSwaps, setPendingSwaps] = useState<PendingSwap[]>([]);
   const [pendingClaims, setPendingClaims] = useState<PendingClaim[]>([]);
   const [swapLog, setSwapLog] = useState<SwapLogEntry[]>([]);
+  // Ausschlüsse für die automatische Besetzung (Migration 0037). `exclusionsMissing`
+  // = Tabelle existiert (noch) nicht — dann bleibt die Funktion nutzbar, nur
+  // ohne Ausschlüsse, und die Einstellungen weisen auf die fehlende Migration hin.
+  const [exclusions, setExclusions] = useState<(PlanExclusion & { id: string })[]>([]);
+  const [exclusionsMissing, setExclusionsMissing] = useState(false);
+  const [exclEmployee, setExclEmployee] = useState("");
+  const [exclType, setExclType] = useState<"shift_kind" | "weekday" | "together">("shift_kind");
+  const [exclValue, setExclValue] = useState("");
+  const [autoPlanning, setAutoPlanning] = useState(false);
   const [publishWarningAck, setPublishWarningAck] = useState(false);
   const push = usePushToggle(employee.id);
   // Schichtplanung: nur ein Tag gleichzeitig aufgeklappt (Akkordeon statt
@@ -354,6 +364,36 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     setPendingClaims((claimsRes.data as unknown as PendingClaim[]) || []);
     setSwapLog((swapLogRes.data as SwapLogEntry[]) || []);
     setSpecialDays((specialRes.data as SpecialDay[]) || []);
+    // Bewusst getrennt von der großen Promise.all oben: fehlt die Tabelle noch
+    // (Migration 0037 nicht angewendet), darf das nicht den ganzen Ladevorgang
+    // der Planung scheitern lassen.
+    const { data: exclData, error: exclError } = await supabase
+      .from("planning_exclusions")
+      .select("id,kind,employee_id,other_employee_id,shift_kind,day_of_week");
+    setExclusionsMissing(!!exclError);
+    setExclusions(
+      exclError
+        ? []
+        : ((exclData || []) as {
+            id: string;
+            kind: "shift_kind" | "weekday" | "together";
+            employee_id: string;
+            other_employee_id: string | null;
+            shift_kind: ShiftKind | null;
+            day_of_week: number | null;
+          }[]).map((r) =>
+            r.kind === "shift_kind"
+              ? { id: r.id, kind: "shift_kind" as const, employee_id: r.employee_id, shift_kind: r.shift_kind as ShiftKind }
+              : r.kind === "weekday"
+              ? { id: r.id, kind: "weekday" as const, employee_id: r.employee_id, day_of_week: r.day_of_week as number }
+              : {
+                  id: r.id,
+                  kind: "together" as const,
+                  employee_id: r.employee_id,
+                  other_employee_id: r.other_employee_id as string
+                }
+          )
+    );
   }
 
   async function saveDeadline() {
@@ -939,6 +979,157 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     loadAll();
   }
 
+  // --- Automatische Dienstplan-Besetzung (lib/autoPlan.ts, Migration 0037) ---
+
+  const SHIFT_KIND_LABEL: Record<ShiftKind, string> = {
+    frueh_kueche: "Früh/Küche",
+    frueh_service: "Früh/Service",
+    spaet: "Spät"
+  };
+
+  function employeeName(id: string): string {
+    return employees.find((e) => e.id === id)?.name ?? "?";
+  }
+
+  function describeExclusion(ex: PlanExclusion): string {
+    if (ex.kind === "shift_kind") return `${employeeName(ex.employee_id)}: nie ${SHIFT_KIND_LABEL[ex.shift_kind]}`;
+    if (ex.kind === "weekday") return `${employeeName(ex.employee_id)}: nie ${DAY_NAMES[ex.day_of_week]}`;
+    return `${employeeName(ex.employee_id)} und ${employeeName(ex.other_employee_id)}: nie zusammen in einer Schicht`;
+  }
+
+  async function addExclusion() {
+    if (!exclEmployee || !exclValue) return;
+    try {
+      const row: Record<string, string | number> =
+        exclType === "shift_kind"
+          ? { kind: "shift_kind", employee_id: exclEmployee, shift_kind: exclValue }
+          : exclType === "weekday"
+          ? { kind: "weekday", employee_id: exclEmployee, day_of_week: Number(exclValue) }
+          : { kind: "together", employee_id: exclEmployee, other_employee_id: exclValue };
+      const { error } = await supabase.from("planning_exclusions").insert(row);
+      if (error) {
+        alert(`Ausschluss konnte nicht gespeichert werden: ${error.message}`);
+        return;
+      }
+      setExclValue("");
+      loadAll();
+    } catch (e) {
+      alert(`Ausschluss konnte nicht gespeichert werden: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function deleteExclusion(id: string) {
+    try {
+      const { error } = await supabase.from("planning_exclusions").delete().eq("id", id);
+      if (error) {
+        alert(`Ausschluss konnte nicht gelöscht werden: ${error.message}`);
+        return;
+      }
+      loadAll();
+    } catch (e) {
+      alert(`Ausschluss konnte nicht gelöscht werden: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // Feedback: "Können wir irgendwas bauen, das auf Knopfdruck die
+  // Dienstplan-Planung macht nach der Rückmeldung der Mitarbeiter und
+  // möglichst gleich verteilt?" — besetzt nur offene ENTWURFS-Schichten und
+  // legt fehlende laut Personalbedarf als Entwurf an; bereits zugewiesene
+  // Schichten bleiben unangetastet, veröffentlichte offene (z. B. nach einer
+  // Krankmeldung) ebenso. Ergebnis ist immer ein Entwurf — erst "Dienstplan
+  // veröffentlichen" macht ihn für die Mitarbeiter sichtbar.
+  async function autoFillMonth() {
+    setAutoPlanning(true);
+    try {
+      const result = autoPlan({
+        employees: nonAdminEmployees.map((e) => ({ id: e.id, name: e.name })),
+        days: svcDays.map((d) => {
+          const dateStr = toDateStr(d);
+          const dow = isoDayOfWeek(d);
+          const specialDay = specialDays.find((sd) => sd.date === dateStr);
+          return { date: dateStr, dow, allowsFrueh: savedFruehDays.includes(dow) || !!specialDay?.frueh_exception };
+        }),
+        requirements,
+        shifts,
+        availability,
+        eitherOrPairs,
+        exclusions
+      });
+
+      if (result.planned.length === 0 && result.unfilled.length === 0) {
+        alert(`Für ${monthLabel(planMonth)} gibt es nichts automatisch zu besetzen (keine offenen Entwurfs-Schichten, Personalbedarf bereits gedeckt).`);
+        return;
+      }
+
+      const newCount = result.planned.filter((p) => !p.existingShiftId).length;
+      const distribution = nonAdminEmployees
+        .map((e) => `${e.name}: ${result.counts[e.id] ?? 0}`)
+        .join(", ");
+      const unfilledText =
+        result.unfilled.length > 0
+          ? `\n\nNicht besetzbar (niemand verfügbar bzw. durch Ausschlüsse gesperrt): ${result.unfilled.length}\n` +
+            result.unfilled
+              .slice(0, 8)
+              .map(
+                (u) =>
+                  `• ${formatDayMonth(parseDateStr(u.date))} ${
+                    u.shift_type === "frueh" ? `Früh${u.role_tag ? "/" + u.role_tag : ""}` : "Spät"
+                  }`
+              )
+              .join("\n") +
+            (result.unfilled.length > 8 ? `\n• … und ${result.unfilled.length - 8} weitere` : "")
+          : "";
+      const ok = confirm(
+        `${result.planned.length} Schichten für ${monthLabel(planMonth)} automatisch besetzen` +
+          (newCount > 0 ? ` (davon ${newCount} neu angelegt)` : "") +
+          `?\n\nBereits zugewiesene Schichten bleiben unverändert, das Ergebnis ist ein Entwurf.\n\nSchichten je Person danach: ${distribution}` +
+          unfilledText
+      );
+      if (!ok) return;
+
+      const perDateCount = new Map<string, number>();
+      for (const s of shifts) perDateCount.set(s.date, (perDateCount.get(s.date) ?? 0) + 1);
+      const inserts: Record<string, unknown>[] = [];
+      const updates: Promise<{ error: { message: string } | null }>[] = [];
+      for (const p of result.planned) {
+        if (p.existingShiftId) {
+          updates.push(
+            Promise.resolve(supabase.from("shifts").update({ employee_id: p.employee_id }).eq("id", p.existingShiftId))
+          );
+        } else {
+          const order = perDateCount.get(p.date) ?? 0;
+          perDateCount.set(p.date, order + 1);
+          inserts.push({
+            date: p.date,
+            shift_type: p.shift_type,
+            role_tag: p.role_tag,
+            start_time: p.start_time,
+            end_time: p.end_time,
+            employee_id: p.employee_id,
+            status: "draft",
+            sort_order: order
+          });
+        }
+      }
+      const results = await Promise.all(updates);
+      const failed = results.find((r) => r.error);
+      if (failed?.error) {
+        alert(`Nicht alle Schichten konnten zugewiesen werden: ${failed.error.message}`);
+      }
+      if (inserts.length > 0) {
+        const { error } = await supabase.from("shifts").insert(inserts);
+        if (error) {
+          alert(`Neue Schichten konnten nicht angelegt werden: ${error.message}`);
+        }
+      }
+      loadAll();
+    } catch (e) {
+      alert(`Automatische Besetzung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAutoPlanning(false);
+    }
+  }
+
   return (
     <div>
       <h2>Planung (Admin)</h2>
@@ -1073,6 +1264,18 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               ))}
             </div>
           )}
+
+          <div className="card">
+            <button onClick={autoFillMonth} disabled={autoPlanning}>
+              {autoPlanning ? "Plane…" : "✨ Dienstplan automatisch besetzen"}
+            </button>
+            <p className="hint" style={{ marginBottom: 0 }}>
+              Besetzt offene Schichten für {monthLabel(planMonth)} anhand der Verfügbarkeiten möglichst gleichmäßig
+              nach Schichtanzahl (nur bei "kann"), legt fehlende Schichten laut Personalbedarf an und beachtet die
+              Ausschlüsse aus den Einstellungen. Bereits zugewiesene Schichten bleiben unverändert, das Ergebnis ist
+              ein Entwurf, den du vor dem Veröffentlichen noch anpassen kannst.
+            </p>
+          </div>
 
           <button onClick={publishShiftMonth}>📣 Dienstplan für {monthLabel(planMonth)} veröffentlichen</button>
 
@@ -1562,6 +1765,99 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                 </div>
               </div>
             ))}
+          </SettingsSection>
+
+          <SettingsSection
+            title="Automatische Planung – Ausschlüsse"
+            subtitle={exclusionsMissing ? "Migration 0037 fehlt noch" : `${exclusions.length} Regel${exclusions.length === 1 ? "" : "n"}`}
+          >
+            <p className="hint" style={{ marginTop: 0 }}>
+              Zusätzliche Regeln für "Dienstplan automatisch besetzen" (Schichtplanung). Verfügbarkeit
+              ("kann"/"kann nicht") wird ohnehin beachtet; hier legst du fest, was darüber hinaus nie
+              automatisch vergeben werden soll. Manuell kannst du weiterhin alles zuweisen.
+            </p>
+            {exclusionsMissing ? (
+              <p className="hint warn">
+                Die Tabelle <code>planning_exclusions</code> existiert noch nicht — bitte die Migration{" "}
+                <code>0037_planning_exclusions.sql</code> in Supabase ausführen. Bis dahin plant die
+                Automatik ohne Ausschlüsse.
+              </p>
+            ) : (
+              <>
+                {exclusions.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Noch keine Ausschlüsse.</p>}
+                {exclusions.map((ex) => (
+                  <div className="shift-line" key={ex.id}>
+                    <span>{describeExclusion(ex)}</span>
+                    <span className="row-actions">
+                      <button
+                        className="ghost"
+                        style={{ padding: "0.3rem 0.55rem" }}
+                        onClick={() => deleteExclusion(ex.id)}
+                        aria-label="Ausschluss löschen"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.6rem", marginTop: "0.6rem" }}>
+                  <div className="field">
+                    <label>Person</label>
+                    <select value={exclEmployee} onChange={(e) => setExclEmployee(e.target.value)}>
+                      <option value="">– wählen –</option>
+                      {nonAdminEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Regel</label>
+                    <select
+                      value={exclType}
+                      onChange={(e) => {
+                        setExclType(e.target.value as "shift_kind" | "weekday" | "together");
+                        setExclValue("");
+                      }}
+                    >
+                      <option value="shift_kind">nie in dieser Schichtart</option>
+                      <option value="weekday">nie an diesem Wochentag</option>
+                      <option value="together">nie zusammen mit …</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>{exclType === "together" ? "Andere Person" : exclType === "weekday" ? "Wochentag" : "Schichtart"}</label>
+                    <select value={exclValue} onChange={(e) => setExclValue(e.target.value)}>
+                      <option value="">– wählen –</option>
+                      {exclType === "shift_kind" &&
+                        (Object.keys(SHIFT_KIND_LABEL) as ShiftKind[]).map((k) => (
+                          <option key={k} value={k}>
+                            {SHIFT_KIND_LABEL[k]}
+                          </option>
+                        ))}
+                      {exclType === "weekday" &&
+                        savedServiceDays.map((dow) => (
+                          <option key={dow} value={dow}>
+                            {DAY_NAMES[dow]}
+                          </option>
+                        ))}
+                      {exclType === "together" &&
+                        nonAdminEmployees
+                          .filter((emp) => emp.id !== exclEmployee)
+                          .map((emp) => (
+                            <option key={emp.id} value={emp.id}>
+                              {emp.name}
+                            </option>
+                          ))}
+                    </select>
+                  </div>
+                  <button disabled={!exclEmployee || !exclValue} onClick={addExclusion}>
+                    Regel hinzufügen
+                  </button>
+                </div>
+              </>
+            )}
           </SettingsSection>
 
           <SettingsSection
