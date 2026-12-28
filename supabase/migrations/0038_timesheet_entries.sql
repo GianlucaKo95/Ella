@@ -38,10 +38,18 @@ create policy "timesheet_entries_own_insert" on timesheet_entries for insert
     )
   );
 
--- Nachträgliche Korrektur der eigenen Angaben bleibt möglich.
+-- Nachträgliche Korrektur der eigenen Angaben bleibt möglich. Gleiche
+-- Schicht-Prüfung wie beim Anlegen, damit ein Eintrag nicht per Update auf
+-- eine fremde Schicht umgehängt werden kann.
 create policy "timesheet_entries_own_update" on timesheet_entries for update
   using (employee_id = current_employee_id())
-  with check (employee_id = current_employee_id());
+  with check (
+    employee_id = current_employee_id()
+    and exists (
+      select 1 from shifts
+      where id = shift_id and employee_id = current_employee_id()
+    )
+  );
 
 -- Admin darf zusätzlich alles (u.a. löschen, z.B. bei Korrekturen).
 create policy "timesheet_entries_admin_all" on timesheet_entries for all
