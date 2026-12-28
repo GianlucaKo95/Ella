@@ -40,6 +40,16 @@ export function mergeUniqueDates(base: Date[], extra: Date[]): Date[] {
   return merged.sort((a, b) => a.getTime() - b.getTime());
 }
 
+// "HH:MM" oder "HH:MM:SS" -> Stunden als Dezimalzahl (z.B. "08:00"/"16:30" -> 8.5) —
+// für Soll-/Ist-Stunden aus Schicht- bzw. Stundenzettel-Zeiten. Wird für
+// "voraussichtliche Stunden" (Kalender) und digitale Stundenzettel (Admin-
+// Export) gleichermaßen gebraucht, daher hier statt lokal dupliziert.
+export function hoursBetween(from: string, to: string): number {
+  const [fh, fm] = from.split(":").map(Number);
+  const [th, tm] = to.split(":").map(Number);
+  return (th * 60 + tm - (fh * 60 + fm)) / 60;
+}
+
 // "HH:MM" oder "HH:MM:SS" (so liefert Postgres/PostgREST time-Spalten) -> Minuten seit
 // Mitternacht, für Zeitfenster-Vergleiche (z. B. Verfügbarkeits-Fenster gegen Schichtbeginn).
 export function timeToMinutes(t: string): number {

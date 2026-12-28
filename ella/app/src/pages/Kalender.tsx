@@ -7,6 +7,7 @@ import {
   addMonths,
   billingPeriod,
   formatDayMonth,
+  hoursBetween,
   isoDayOfWeek,
   monthGrid,
   monthLabel,
@@ -25,12 +26,6 @@ type Shift = {
   employee_id: string | null;
   employees: { name: string } | null;
 };
-
-function hoursBetween(from: string, to: string): number {
-  const [fh, fm] = from.split(":").map(Number);
-  const [th, tm] = to.split(":").map(Number);
-  return (th * 60 + tm - (fh * 60 + fm)) / 60;
-}
 
 export function Kalender({ employee }: { employee: Employee }) {
   const todayStr = toDateStr(new Date());

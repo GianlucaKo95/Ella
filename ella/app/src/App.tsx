@@ -11,8 +11,10 @@ import { Kalender } from "./pages/Kalender";
 import { Verfuegbarkeit } from "./pages/Verfuegbarkeit";
 import { Profil } from "./pages/Profil";
 import { Backen } from "./pages/Backen";
+import { Stunden } from "./pages/Stunden";
 import { AdminPlanning } from "./pages/AdminPlanning";
 import { AdminEmployees } from "./pages/AdminEmployees";
+import { AdminStundenzettel } from "./pages/AdminStundenzettel";
 
 // React Router scrollt beim Wechsel der Seite (Navbar-Tabs) nicht von selbst
 // nach oben — ohne das bleibt man z. B. nach dem Wechsel von einer lang
@@ -80,10 +82,12 @@ export default function App() {
           {employee.role !== "admin" && <Route path="/verfuegbarkeit" element={<Verfuegbarkeit employee={employee} />} />}
           <Route path="/profil" element={<Profil employee={employee} onEmployeeChanged={refresh} />} />
           {employee.bake_team_id && <Route path="/backen" element={<Backen employee={employee} />} />}
+          <Route path="/stunden" element={<Stunden employee={employee} />} />
           {employee.role === "admin" && (
             <>
               <Route path="/admin/planung" element={<AdminPlanning employee={employee} />} />
               <Route path="/admin/mitarbeiter" element={<AdminEmployees currentEmployeeId={employee.id} />} />
+              <Route path="/admin/stundenzettel" element={<AdminStundenzettel />} />
             </>
           )}
           <Route path="*" element={<Navigate to="/home" replace />} />

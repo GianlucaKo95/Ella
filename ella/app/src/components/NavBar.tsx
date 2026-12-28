@@ -1,6 +1,6 @@
 import { NavLink } from "react-router-dom";
 import type { Employee } from "../lib/supabase";
-import { IconHome, IconCalendar, IconUser, IconSliders, IconUsers, IconCake, IconCheck } from "./icons";
+import { IconHome, IconCalendar, IconUser, IconSliders, IconUsers, IconCake, IconCheck, IconClock } from "./icons";
 
 // Profil steht bewusst ganz rechts (letzter Tab) — alle übrigen, häufiger
 // gebrauchten Tabs bleiben links davon in fester Reihenfolge. Verfügbarkeit
@@ -30,6 +30,10 @@ export function NavBar({ employee }: { employee: Employee }) {
           Backen
         </NavLink>
       )}
+      <NavLink to="/stunden" className={({ isActive }) => (isActive ? "active" : "")}>
+        <IconClock />
+        Stunden
+      </NavLink>
       {employee.role === "admin" && (
         <>
           <NavLink to="/admin/planung" className={({ isActive }) => (isActive ? "active" : "")}>
@@ -39,6 +43,10 @@ export function NavBar({ employee }: { employee: Employee }) {
           <NavLink to="/admin/mitarbeiter" className={({ isActive }) => (isActive ? "active" : "")}>
             <IconUsers />
             Team
+          </NavLink>
+          <NavLink to="/admin/stundenzettel" className={({ isActive }) => (isActive ? "active" : "")}>
+            <IconClock />
+            Stundenzettel
           </NavLink>
         </>
       )}
