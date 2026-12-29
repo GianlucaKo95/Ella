@@ -7,6 +7,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead
 } from "../lib/supabase";
+import { fmtDayShort } from "../lib/format";
 import { IconBell } from "./icons";
 
 // Fragt periodisch (alle 60s) sowie beim Öffnen des Panels die eigenen
@@ -63,7 +64,12 @@ export function NotificationBell({ employee }: { employee: Employee }) {
 
   return (
     <div>
-      <button className="notif-bell" onClick={onOpen} aria-label="Benachrichtigungen">
+      <button
+        className="icon-btn"
+        onClick={onOpen}
+        aria-label={unreadCount > 0 ? `Benachrichtigungen, ${unreadCount} ungelesen` : "Benachrichtigungen"}
+        aria-expanded={open}
+      >
         <IconBell />
         {unreadCount > 0 && <span className="badge-dot">{unreadCount > 9 ? "9+" : unreadCount}</span>}
       </button>
@@ -72,26 +78,22 @@ export function NotificationBell({ employee }: { employee: Employee }) {
           <div className="notif-backdrop" onClick={() => setOpen(false)} />
           <div className="notif-panel">
             <div className="notif-header">
-              <h4>Benachrichtigungen</h4>
+              <h2>Benachrichtigungen</h2>
               {unreadCount > 0 && (
-                <button className="ghost" onClick={onMarkAll}>
-                  Alle als gelesen
+                <button className="btn text" onClick={onMarkAll}>
+                  Alle gelesen
                 </button>
               )}
             </div>
-            {notifications.length === 0 && <p className="notif-empty">Noch keine Benachrichtigungen.</p>}
+            {notifications.length === 0 && <p className="empty">Noch keine Benachrichtigungen</p>}
             {notifications.map((n) => (
-              <div
-                key={n.id}
-                className={`notif-item${n.read_at ? "" : " unread"}`}
-                onClick={() => onItemClick(n)}
-              >
+              <button key={n.id} className={`notif-item${n.read_at ? "" : " unread"}`} onClick={() => onItemClick(n)}>
                 {n.body}
-                <span className="notif-time">
-                  {new Date(n.sent_at).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}{" "}
+                <span className="sub">
+                  {fmtDayShort(new Date(n.sent_at))},{" "}
                   {new Date(n.sent_at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
                 </span>
-              </div>
+              </button>
             ))}
           </div>
         </>

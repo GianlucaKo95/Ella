@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { deleteEmployee, resetEmployeePassword, supabase } from "../lib/supabase";
+import { Avatar } from "../components/Avatar";
+import { IconChevronDown } from "../components/icons";
 
 type EmployeeRow = {
   id: string;
@@ -8,6 +10,7 @@ type EmployeeRow = {
   active: boolean;
   bake_team_id: string | null;
   auth_user_id: string | null;
+  avatar_url: string | null;
 };
 type BakeTeam = { id: string; name: string };
 
@@ -113,101 +116,93 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
 
   return (
     <div>
-      <h2>Mitarbeiter</h2>
-      <p style={{ fontSize: "0.85rem", color: "#666" }}>
-        Neuer Mitarbeiter kann sich sofort mit seinem Namen einloggen — beim ersten Login legt
-        die Person selbst ihr Passwort fest, danach ist das Login-Konto (auth_user_id)
-        verknüpft.
-      </p>
-      <div className="card">
-        <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Name" />{" "}
-        <button onClick={addEmployee}>+ Mitarbeiter anlegen</button>
+      <div className="page-head">
+        <h1>Team</h1>
+        <p>Neue Mitarbeiter melden sich mit ihrem Namen an und legen beim ersten Mal selbst ein Passwort fest.</p>
       </div>
-      <div className="card">
-        {employees.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Noch keine Mitarbeiter angelegt.</p>}
+
+      <div className="actions" style={{ flexWrap: "nowrap", marginBottom: 20 }}>
+        <input
+          className="grow"
+          aria-label="Name des neuen Mitarbeiters"
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          placeholder="Name"
+        />
+        <button className="btn" onClick={addEmployee} disabled={!newName.trim()}>
+          Anlegen
+        </button>
+      </div>
+
+      {employees.length === 0 && <p className="empty">Noch keine Mitarbeiter angelegt</p>}
+      <div className="fold list">
         {employees.map((e) => {
           const expanded = expandedIds.has(e.id);
           const teamName = teams.find((t) => t.id === e.bake_team_id)?.name;
+          const facts = [e.role === "admin" ? "Admin" : "", e.active ? "" : "inaktiv", teamName ?? ""].filter(Boolean);
           return (
-            <div key={e.id} style={{ borderTop: "1px solid var(--border)", paddingTop: "0.7rem", marginTop: "0.7rem" }}>
-              <button
-                type="button"
-                className="ghost"
-                style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", textAlign: "left" }}
-                onClick={() => toggleExpanded(e.id)}
-              >
-                <span style={{ display: "flex", flexDirection: "column", gap: "0.15rem" }}>
-                  <span style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--ink)" }}>{e.name}</span>
-                  <span style={{ fontWeight: 400, fontSize: "0.72rem", color: "var(--ink-soft)" }}>
-                    {e.role === "admin" ? "Admin" : "Mitarbeiter"} · {e.active ? "aktiv" : "inaktiv"}
-                    {teamName && ` · ${teamName}`}
-                    {" · "}
-                    {e.auth_user_id ? "✅ registriert" : "⏳ noch keine Erstanmeldung"}
-                  </span>
+            <div key={e.id}>
+              <button type="button" className="row" aria-expanded={expanded} onClick={() => toggleExpanded(e.id)}>
+                <Avatar name={e.name} avatarUrl={e.avatar_url} />
+                <span className="grow">
+                  <span className={e.active ? "strong" : "strong soft"}>{e.name}</span>
+                  {facts.length > 0 && <span className="sub">{facts.join(", ")}</span>}
+                  {!e.auth_user_id && <span className="sub alert">noch nie angemeldet</span>}
                 </span>
-                <span style={{ color: "var(--ink-soft)" }}>{expanded ? "▲" : "▼"}</span>
+                <IconChevronDown />
               </button>
               {expanded && (
-                <div style={{ marginTop: "0.7rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
-                  <div>
-                    <label className="label-caps" style={{ display: "block", marginBottom: "0.3rem" }}>
-                      Rolle
+                <div className="row-detail">
+                  <div className="fields">
+                    <label className="field">
+                      <span className="label">Rolle</span>
+                      <select value={e.role} onChange={(ev) => updateEmployee(e.id, { role: ev.target.value as any })}>
+                        <option value="employee">Mitarbeiter</option>
+                        <option value="admin">Admin</option>
+                      </select>
                     </label>
-                    <select value={e.role} onChange={(ev) => updateEmployee(e.id, { role: ev.target.value as any })}>
-                      <option value="employee">Mitarbeiter</option>
-                      <option value="admin">Admin</option>
-                    </select>
+                    <label className="field">
+                      <span className="label">Back-Truppe</span>
+                      <select
+                        value={e.bake_team_id ?? ""}
+                        onChange={(ev) => updateEmployee(e.id, { bake_team_id: ev.target.value || null })}
+                      >
+                        <option value="">keine</option>
+                        {teams.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", fontSize: "0.85rem" }}>
+                  <label className="check">
                     <input
                       type="checkbox"
                       checked={e.active}
                       onChange={(ev) => updateEmployee(e.id, { active: ev.target.checked })}
                     />
-                    Aktiv
+                    Aktiv, kann eingeplant werden
                   </label>
-                  <div>
-                    <label className="label-caps" style={{ display: "block", marginBottom: "0.3rem" }}>
-                      Back-Truppe
-                    </label>
-                    <select
-                      value={e.bake_team_id ?? ""}
-                      onChange={(ev) => updateEmployee(e.id, { bake_team_id: ev.target.value || null })}
-                    >
-                      <option value="">– keine –</option>
-                      {teams.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="label-caps" style={{ display: "block", marginBottom: "0.3rem" }}>
-                      Login
-                    </label>
+                  <div className="actions" style={{ marginTop: 8 }}>
                     {e.auth_user_id ? (
-                      <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => resetPassword(e)}>
+                      <button className="btn quiet" onClick={() => resetPassword(e)}>
                         Passwort zurücksetzen
                       </button>
                     ) : (
-                      <span className="row-actions" style={{ flexWrap: "wrap" }}>
-                        <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => inviteViaWhatsapp(e.name)}>
-                          Einladen (WhatsApp)
+                      <>
+                        <button className="btn quiet" onClick={() => inviteViaWhatsapp(e.name)}>
+                          Per WhatsApp einladen
                         </button>
-                        <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => copyInvite(e)}>
-                          {copiedId === e.id ? "Kopiert ✅" : "Text kopieren"}
+                        <button className="btn text" onClick={() => copyInvite(e)}>
+                          {copiedId === e.id ? "Kopiert" : "Text kopieren"}
                         </button>
-                      </span>
+                      </>
                     )}
                   </div>
                   {e.id !== currentEmployeeId && (
-                    <button
-                      className="ghost"
-                      style={{ padding: "0.3rem 0.55rem", color: "var(--attention)", alignSelf: "flex-start" }}
-                      onClick={() => removeEmployee(e)}
-                    >
-                      Löschen
+                    <button className="btn text danger flush" style={{ marginTop: 8 }} onClick={() => removeEmployee(e)}>
+                      Mitarbeiter löschen
                     </button>
                   )}
                 </div>

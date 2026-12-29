@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { supabase, fetchCurrentEmployee, type Employee } from "./lib/supabase";
 import { NotificationBell } from "./components/NotificationBell";
 import { NavBar } from "./components/NavBar";
 import { Avatar } from "./components/Avatar";
-import { IconLogout } from "./components/icons";
+import { Brand } from "./components/ui";
 import { Login } from "./pages/Login";
 import { Home } from "./pages/Home";
 import { Kalender } from "./pages/Kalender";
 import { Verfuegbarkeit } from "./pages/Verfuegbarkeit";
 import { Profil } from "./pages/Profil";
 import { Backen } from "./pages/Backen";
+import { Mehr } from "./pages/Mehr";
 import { Stunden } from "./pages/Stunden";
 import { AdminPlanning } from "./pages/AdminPlanning";
 import { AdminEmployees } from "./pages/AdminEmployees";
@@ -44,7 +45,7 @@ export default function App() {
   if (employee === undefined) {
     return (
       <div className="app-shell">
-        <p>Lädt…</p>
+        <p className="soft">Lädt…</p>
       </div>
     );
   }
@@ -57,24 +58,15 @@ export default function App() {
     <BrowserRouter>
       <ScrollToTop />
       <div className="app-shell">
-        <div className="brand-header">
-          <div className="brand-left">
-            <img className="brand-logo" src="./logo.png" alt="Frau Ella Kaufladen &amp; Café" />
-            <h1>ELLA</h1>
-          </div>
+        <header className="brand-header">
+          <Brand />
           <div className="who">
             <NotificationBell employee={employee} />
-            <span>
-              {employee.name}
-              <br />
-              {employee.role === "admin" ? "Admin" : "Mitarbeiterin"}
-            </span>
-            <Avatar name={employee.name} avatarUrl={employee.avatar_url} />
-            <button className="notif-bell" onClick={() => supabase.auth.signOut()} aria-label="Abmelden" title="Abmelden">
-              <IconLogout />
-            </button>
+            <Link className="avatar-link" to="/profil" aria-label={`Profil von ${employee.name}`}>
+              <Avatar name={employee.name} avatarUrl={employee.avatar_url} />
+            </Link>
           </div>
-        </div>
+        </header>
         <NavBar employee={employee} />
         <Routes>
           <Route path="/home" element={<Home employee={employee} />} />
@@ -85,6 +77,7 @@ export default function App() {
           <Route path="/stunden" element={<Stunden employee={employee} />} />
           {employee.role === "admin" && (
             <>
+              <Route path="/mehr" element={<Mehr employee={employee} />} />
               <Route path="/admin/planung" element={<AdminPlanning employee={employee} />} />
               <Route path="/admin/mitarbeiter" element={<AdminEmployees currentEmployeeId={employee.id} />} />
               <Route path="/admin/stundenzettel" element={<AdminStundenzettel />} />

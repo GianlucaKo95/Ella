@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { fetchAppSettings, notifyEmployees, supabase, type Employee } from "../lib/supabase";
 import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
+import { fmtDayLong, fmtDayShort, fmtRange, joinNames, roleLabel, shiftLabel, typeLabel } from "../lib/format";
+import { ClaimRequest, SwapRequest } from "../components/Requests";
+import { PeriodNav, Sheet, TimeSelect } from "../components/ui";
+import { IconChevronDown, IconClose, IconStar } from "../components/icons";
 import { autoPlan, type PlanExclusion, type ShiftKind } from "../lib/autoPlan";
 import {
   monthDaysMatching,
@@ -18,7 +22,6 @@ import {
   billingPeriod,
   formatDayMonth,
   timeToMinutes,
-  timeParts,
   addDays,
   addMonths,
   defaultPlanningMonth,
@@ -122,12 +125,6 @@ type PendingClaim = {
 type SwapLogEntry = { id: string; date: string; change_summary: string; changed_at: string };
 type Tab = "schicht" | "back" | "einstellungen";
 
-// Stunde/Minute getrennt als <select> statt eines nativen <input type="time">
-// (s. timeParts() in lib/dates.ts) — garantiert überall die gewünschte
-// 24h-Darstellung, unabhängig von Geräte-/Browser-Locale.
-const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
-const MINUTE_OPTIONS = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
-
 // Aufklappbarer Abschnitt für den Einstellungen-Tab (war vorher eine einzige
 // lange Karte mit allem offen untereinander — Feedback: "unübersichtlich").
 // Zugeklappt zeigt jeder Abschnitt Titel + eine kurze Zusammenfassung des
@@ -136,26 +133,15 @@ const MINUTE_OPTIONS = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "4
 function SettingsSection({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="card">
-      <button
-        type="button"
-        className="ghost"
-        style={{
-          width: "100%",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          textAlign: "left"
-        }}
-        onClick={() => setOpen((o) => !o)}
-      >
-        <span style={{ display: "flex", flexDirection: "column", gap: "0.15rem" }}>
-          <span style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--ink)" }}>{title}</span>
-          {subtitle && <span style={{ fontWeight: 400, fontSize: "0.74rem", color: "var(--ink-soft)" }}>{subtitle}</span>}
+    <div className="fold">
+      <button type="button" className="row" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="grow">
+          <span className="strong">{title}</span>
+          {subtitle && <span className="sub">{subtitle}</span>}
         </span>
-        <span style={{ color: "var(--ink-soft)" }}>{open ? "▲" : "▼"}</span>
+        <IconChevronDown />
       </button>
-      {open && <div style={{ marginTop: "0.9rem" }}>{children}</div>}
+      {open && <div className="fold-body">{children}</div>}
     </div>
   );
 }
@@ -231,15 +217,11 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   const [autoPlanning, setAutoPlanning] = useState(false);
   const [publishWarningAck, setPublishWarningAck] = useState(false);
   const push = usePushToggle(employee.id);
-  // Schichtplanung: nur ein Tag gleichzeitig aufgeklappt (Akkordeon statt
-  // mehrerer unabhängiger Klapp-Zustände wie bei Kuchen/Mitarbeitern) — bei
-  // einem ganzen Monat Tageskarten wäre die Liste sonst sehr schnell wieder
-  // ewig lang, sobald man mehrere Tage gleichzeitig offen lässt. Startet mit
-  // dem heutigen Tag aufgeklappt (falls der ein Service-Tag ist), sonst
-  // zugeklappt.
-  const [expandedShiftDay, setExpandedShiftDay] = useState<string | null>(() => toDateStr(new Date()));
-  // Gleiches Akkordeon-Muster für die Backplanung — dieselbe lange
-  // Ein-Tag-eine-Karte-Liste, dasselbe Problem.
+  // Schichtplanung: der ganze Monat steht als Tabelle da (Lücken sofort
+  // sichtbar), bearbeitet wird in einem Bogen von unten. Ohne `shiftId` zeigt
+  // er den ganzen Tag, mit `shiftId` eine einzelne Schicht.
+  const [planSheet, setPlanSheet] = useState<{ date: string; shiftId: string | null } | null>(null);
+  // Backplanung: nur ein Tag gleichzeitig aufgeklappt, startet mit heute.
   const [expandedBakeDay, setExpandedBakeDay] = useState<string | null>(() => toDateStr(new Date()));
   const [reminderSending, setReminderSending] = useState(false);
   const [reminderSent, setReminderSent] = useState(false);
@@ -607,29 +589,42 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planMonth, planWeek, savedServiceDays, savedBakeDays]);
 
-  // Kurzfassung für die zugeklappte Tageskarte — getrennt nach Früh/Spät
-  // (Feedback: "auf den ersten Blick einsehbar, ob da noch Leute fehlen"),
-  // je Schichtart "besetzt/geplant" statt nur einer Gesamtzahl, da eine
-  // Lücke bei Früh sonst hinter genug besetzten Spät-Schichten verschwinden
-  // könnte.
-  // Nenner ist bewusst das Maximum aus tatsächlich angelegten Schichten UND
-  // der hinterlegten Mindestbesetzung (Personalbedarf-Sektion, §8) — nicht nur
-  // "wie viele Schichten wurden angelegt". Sonst würde eine Lücke, bei der für
-  // einen Tag noch gar keine Schicht angelegt wurde, in der Zusammenfassung
-  // unsichtbar bleiben ("Früh 1/1" trotz eigentlich benötigter 2 Personen).
-  function shiftSummary(dayShifts: ShiftRow[], dayReqs: StaffingReq[]): string {
-    const parts: string[] = [];
-    for (const [label, type] of [
-      ["Früh", "frueh"],
-      ["Spät", "spaet"]
-    ] as const) {
-      const ofType = dayShifts.filter((s) => s.shift_type === type);
-      const required = dayReqs.filter((r) => r.shift_type === type).reduce((sum, r) => sum + r.required_count, 0);
-      if (ofType.length === 0 && required === 0) continue;
-      const assigned = ofType.filter((s) => s.employee_id).length;
-      parts.push(`${label} ${assigned}/${Math.max(ofType.length, required)}`);
-    }
-    return parts.length > 0 ? parts.join(" · ") : "Keine Schichten";
+  // Lücken zwischen Personalbedarf (Einstellungen) und tatsächlich angelegten
+  // Schichten. Ohne sie bliebe unsichtbar, dass an einem Tag eine Schicht noch
+  // gar nicht angelegt wurde (Feedback: "auf den ersten Blick einsehbar, ob da
+  // noch Leute fehlen").
+  type SlotKind = { type: "frueh" | "spaet"; role: "kueche" | "service" | null };
+  function missingSlots(dateStr: string, { type, role }: SlotKind): number {
+    const dow = isoDayOfWeek(parseDateStr(dateStr));
+    const required = requirements
+      .filter((r) => r.day_of_week === dow && r.shift_type === type && (type === "spaet" || r.role_tag === role))
+      .reduce((sum, r) => sum + r.required_count, 0);
+    return Math.max(0, required - slotShifts(dateStr, { type, role }).length);
+  }
+
+  // Ältere Frühschichten ohne Rolle stehen mit in der Service-Spalte.
+  function slotShifts(dateStr: string, { type, role }: SlotKind): ShiftRow[] {
+    return shifts.filter(
+      (s) =>
+        s.date === dateStr &&
+        s.shift_type === type &&
+        (type === "spaet" || s.role_tag === role || (role === "service" && s.role_tag === null))
+    );
+  }
+
+  // Vorname reicht in der Tabelle; bei gleichen Vornamen kommt der Anfang des
+  // Nachnamens dazu.
+  function shortName(id: string): string {
+    const name = employees.find((e) => e.id === id)?.name;
+    if (!name) return "?";
+    const [first, ...rest] = name.trim().split(/\s+/);
+    const twin = employees.some((e) => e.id !== id && e.name.trim().split(/\s+/)[0] === first);
+    return twin && rest.length > 0 ? `${first} ${rest[rest.length - 1][0]}.` : first;
+  }
+
+  function closePlanSheet() {
+    if (planSheet) reorderShiftsByStartTime(planSheet.date);
+    setPlanSheet(null);
   }
 
   // shiftStartTime prüft bei gesetztem Zeitfenster (from_time/to_time, "nur
@@ -658,7 +653,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     const entry =
       availability.find((a) => a.employee_id === employeeId && a.kind === "one_time" && a.specific_date === dateStr) ??
       availability.find((a) => a.employee_id === employeeId && a.kind === "recurring" && a.day_of_week === dow);
-    if (!entry) return "unbekannt";
+    if (!entry) return "keine Angabe";
     // Feedback: "Ich bräuchte auch noch bei den Verfügbarkeiten pro Tag ein
     // Notizfeld" — die Notiz wäre für die Zuweisung sonst unsichtbar, deshalb
     // an jedes Ergebnis anhängen statt nur auf der Verfügbarkeit-Seite selbst.
@@ -699,7 +694,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   // Reiht die Schichten eines Tages neu nach Startzeit ein (statt weiterhin
   // nach Anlagereihenfolge) — Feedback: "wenn der Tag zugeklappt wird, sollen
   // die Schichten im Hintergrund nach Startzeitpunkt geordnet werden". Läuft
-  // bewusst erst beim Zuklappen (nicht laufend während der Bearbeitung), damit
+  // bewusst erst beim Schließen des Bogens (nicht laufend während der Bearbeitung), damit
   // eine Schicht nicht mitten im Bearbeiten unter der Maus wegspringt.
   async function reorderShiftsByStartTime(date: string) {
     const sorted = [...shifts.filter((s) => s.date === date)].sort((a, b) => a.start_time.localeCompare(b.start_time));
@@ -982,8 +977,8 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   // --- Automatische Dienstplan-Besetzung (lib/autoPlan.ts, Migration 0037) ---
 
   const SHIFT_KIND_LABEL: Record<ShiftKind, string> = {
-    frueh_kueche: "Früh/Küche",
-    frueh_service: "Früh/Service",
+    frueh_kueche: "Früh, Küche",
+    frueh_service: "Früh, Service",
     spaet: "Spät"
   };
 
@@ -1073,7 +1068,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               .map(
                 (u) =>
                   `• ${formatDayMonth(parseDateStr(u.date))} ${
-                    u.shift_type === "frueh" ? `Früh${u.role_tag ? "/" + u.role_tag : ""}` : "Spät"
+                    shiftLabel(u.shift_type, u.role_tag)
                   }`
               )
               .join("\n") +
@@ -1130,367 +1125,369 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     }
   }
 
+  const SLOT_COLUMNS: (SlotKind & { label: string })[] = [
+    { type: "frueh", role: "kueche", label: "Küche" },
+    { type: "frueh", role: "service", label: "Service" },
+    { type: "spaet", role: null, label: "Spät" }
+  ];
+  const openSlotCount =
+    shifts.filter((s) => !s.employee_id).length +
+    svcDateStrs.reduce((sum, d) => sum + SLOT_COLUMNS.reduce((n, c) => n + missingSlots(d, c), 0), 0);
+  const hasDraft = shifts.some((s) => s.status === "draft");
+  const planStatus = shifts.length === 0 ? "Noch keine Schichten angelegt" : hasDraft ? "Entwurf" : "Veröffentlicht";
+
+  const sheetShifts = planSheet ? shifts.filter((s) => s.date === planSheet.date) : [];
+  const sheetShift = planSheet?.shiftId ? sheetShifts.find((s) => s.id === planSheet.shiftId) ?? null : null;
+
+  // Personen zur Auswahl: wer kann, steht oben. Admins bleiben am Ende (nur
+  // Notfall-Besetzung), unabhängig von ihrer Verfügbarkeit.
+  function candidatesFor(shift: ShiftRow) {
+    const rank = (a: string) => (a.startsWith("kann nicht") ? 2 : a.startsWith("kann") ? 0 : 1);
+    const withAvailability = (list: EmployeeRow[]) =>
+      list
+        .map((emp) => ({ emp, text: availabilityFor(emp.id, parseDateStr(shift.date), shift.date, shift.start_time) }))
+        .sort((a, b) => rank(a.text) - rank(b.text) || a.emp.name.localeCompare(b.emp.name, "de"));
+    return [
+      ...withAvailability(nonAdminEmployees),
+      ...withAvailability(adminEmployees).map((c) => ({ ...c, text: `${c.text}, Admin` }))
+    ];
+  }
+
+  function planSheetContent() {
+    if (!planSheet) return null;
+    const { date } = planSheet;
+    const dow = isoDayOfWeek(parseDateStr(date));
+    const specialDay = specialDays.find((sd) => sd.date === date);
+
+    if (sheetShift) {
+      return (
+        <Sheet
+          title={fmtDayLong(date)}
+          subtitle={shiftLabel(sheetShift.shift_type, sheetShift.role_tag)}
+          onClose={closePlanSheet}
+        >
+          <div className="time-range">
+            <TimeSelect label="Von" value={sheetShift.start_time} onChange={(v) => updateShiftTime(sheetShift.id, { start_time: v })} />
+            <TimeSelect label="Bis" value={sheetShift.end_time} onChange={(v) => updateShiftTime(sheetShift.id, { end_time: v })} />
+          </div>
+          <h3>Wer übernimmt?</h3>
+          <div className="list">
+            {candidatesFor(sheetShift).map(({ emp, text }) => {
+              const selected = sheetShift.employee_id === emp.id;
+              const cannot = text.startsWith("kann nicht");
+              return (
+                <button
+                  key={emp.id}
+                  className="row"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    if (!selected) assignShift(sheetShift.id, emp.id);
+                    closePlanSheet();
+                  }}
+                >
+                  <span className="grow">
+                    <span className={selected ? "strong" : cannot ? "soft" : ""}>{emp.name}</span>
+                    <span className={cannot ? "sub alert" : "sub"}>{text}</span>
+                  </span>
+                  {selected && <span className="end strong" style={{ color: "var(--accent)" }}>Eingeteilt</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="actions" style={{ marginTop: 16 }}>
+            {sheetShift.employee_id && (
+              <button className="btn quiet" onClick={() => assignShift(sheetShift.id, null)}>
+                Wieder freigeben
+              </button>
+            )}
+            <button
+              className="btn text danger"
+              onClick={() => {
+                const who = sheetShift.employee_id ? ` von ${employeeName(sheetShift.employee_id)}` : "";
+                if (!confirm(`Schicht${who} am ${fmtDayLong(date)} löschen?`)) return;
+                deleteShift(sheetShift.id);
+                setPlanSheet({ date, shiftId: null });
+              }}
+            >
+              Schicht löschen
+            </button>
+          </div>
+        </Sheet>
+      );
+    }
+
+    const needs = requirements.filter((r) => r.day_of_week === dow && r.required_count > 0);
+    return (
+      <Sheet
+        title={fmtDayLong(date)}
+        subtitle={
+          <>
+            {specialDay && <span className="sub">{specialDay.label}</span>}
+            {needs.length > 0 &&
+              `Bedarf: ${joinNames(needs.map((r) => `${r.required_count} ${r.role_tag ? roleLabel(r.role_tag) : typeLabel(r.shift_type)}`))}`}
+          </>
+        }
+        onClose={closePlanSheet}
+      >
+        {sheetShifts.length === 0 && <p className="empty">Noch keine Schichten</p>}
+        <div className="list">
+          {sheetShifts.map((s) => (
+            <button key={s.id} className="row" onClick={() => setPlanSheet({ date, shiftId: s.id })}>
+              <span className="grow">
+                {s.employee_id ? employeeName(s.employee_id) : <span className="strong alert">Offen</span>}
+                <span className="sub">{shiftLabel(s.shift_type, s.role_tag)}</span>
+              </span>
+              <span className="end">{fmtRange(s.start_time, s.end_time)}</span>
+            </button>
+          ))}
+        </div>
+        <span className="label" style={{ marginTop: 16 }}>
+          Schicht hinzufügen
+        </span>
+        <div className="actions">
+          {(savedFruehDays.includes(dow) || specialDay?.frueh_exception) && (
+            <>
+              <button className="btn quiet" onClick={() => addShift(date, "frueh", "kueche")}>
+                Früh, Küche
+              </button>
+              <button className="btn quiet" onClick={() => addShift(date, "frueh", "service")}>
+                Früh, Service
+              </button>
+            </>
+          )}
+          <button className="btn quiet" onClick={() => addShift(date, "spaet", null)}>
+            Spät
+          </button>
+        </div>
+      </Sheet>
+    );
+  }
+
   return (
     <div>
-      <h2>Planung (Admin)</h2>
-
-      <div className="segmented" style={{ marginBottom: "1rem" }}>
-        <button type="button" className={tab === "schicht" ? "on" : ""} onClick={() => setTab("schicht")}>
-          Schichtplanung
+      <div className="segmented">
+        <button type="button" className={tab === "schicht" ? "on" : ""} aria-pressed={tab === "schicht"} onClick={() => setTab("schicht")}>
+          Dienstplan
         </button>
-        <button type="button" className={tab === "back" ? "on" : ""} onClick={() => setTab("back")}>
-          Backplanung
+        <button type="button" className={tab === "back" ? "on" : ""} aria-pressed={tab === "back"} onClick={() => setTab("back")}>
+          Backplan
         </button>
-        <button type="button" className={tab === "einstellungen" ? "on" : ""} onClick={() => setTab("einstellungen")}>
+        <button
+          type="button"
+          className={tab === "einstellungen" ? "on" : ""}
+          aria-pressed={tab === "einstellungen"}
+          onClick={() => setTab("einstellungen")}
+        >
           Einstellungen
         </button>
       </div>
 
       {tab === "schicht" && (
-        <div className="cal-header">
-          <button className="ghost" onClick={() => setPlanMonth((m) => addMonths(m, -1))}>
-            ‹
-          </button>
-          <h3 style={{ margin: 0 }}>{monthLabel(planMonth)}</h3>
-          <div className="nav-btns">
-            <button className="ghost" onClick={() => setPlanMonth(defaultPlanningMonth(new Date()))}>
-              Heute
-            </button>
-            <button className="ghost" onClick={() => setPlanMonth((m) => addMonths(m, 1))}>
-              ›
-            </button>
-          </div>
-        </div>
-      )}
-      {tab === "schicht" && (
-        <p style={{ fontSize: "0.72rem", color: "var(--ink-soft)", margin: "0 0 0.8rem" }}>
-          Geplant wird immer der ganze Kalendermonat (Einstellungen dazu im Tab "Einstellungen").
-        </p>
-      )}
-      {tab === "back" && (
-        <div className="cal-header">
-          <button className="ghost" onClick={() => setPlanWeek((w) => addWeeks(w, -1))}>
-            ‹
-          </button>
-          <h3 style={{ margin: 0 }}>Woche {weekLabel(planWeek)}</h3>
-          <div className="nav-btns">
-            <button className="ghost" onClick={() => setPlanWeek(weekStartOf(new Date()))}>
-              Diese Woche
-            </button>
-            <button className="ghost" onClick={() => setPlanWeek((w) => addWeeks(w, 1))}>
-              ›
-            </button>
-          </div>
-        </div>
-      )}
-      {tab === "back" && (
-        <p style={{ fontSize: "0.72rem", color: "var(--ink-soft)", margin: "0 0 0.8rem" }}>
-          Anders als die Schichtplanung gilt der Backplan immer nur für die angezeigte Woche.
-        </p>
-      )}
-
-      {tab === "schicht" && (
         <>
+          <div className="page-head">
+            <PeriodNav
+              title={monthLabel(planMonth)}
+              onPrev={() => setPlanMonth((m) => addMonths(m, -1))}
+              onNext={() => setPlanMonth((m) => addMonths(m, 1))}
+              onToday={() => setPlanMonth(defaultPlanningMonth(new Date()))}
+            />
+            <p>
+              {planStatus}
+              {openSlotCount > 0 && `, ${openSlotCount} ${openSlotCount === 1 ? "Schicht ist" : "Schichten sind"} noch offen`}
+            </p>
+          </div>
+          <div className="actions">
+            <button className="btn" onClick={publishShiftMonth} disabled={!hasDraft}>
+              Veröffentlichen
+            </button>
+            <button className="btn quiet" onClick={autoFillMonth} disabled={autoPlanning}>
+              {autoPlanning ? "Plane…" : "Automatisch besetzen"}
+            </button>
+          </div>
+          <p className="hint" style={{ margin: "8px 0 20px" }}>
+            Automatisch besetzen füllt offene Schichten nach Verfügbarkeit, möglichst gleich verteilt. Bestehende
+            Zuweisungen bleiben, das Ergebnis ist ein Entwurf.
+          </p>
+
           {pendingSwaps.length > 0 && (
-            <div className="card">
-              <h3>Schichttausch-Bestätigungen</h3>
+            <section className="section" style={{ marginBottom: 24 }}>
+              <h2>Schichttausch bestätigen</h2>
               {pendingSwaps.map((s) => (
-                <div className="shift-line" key={s.id}>
-                  <span className="tag">
-                    {s.shifts ? new Date(s.shifts.date).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : ""}
-                  </span>
-                  <span>
-                    {s.requested_by_employee?.name} → {s.offered_to_employee?.name}
-                  </span>
-                  <span className="row-actions">
-                    <button style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }} onClick={() => confirmSwap(s)}>
-                      Bestätigen
-                    </button>
-                    <button
-                      className="ghost"
-                      style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                      onClick={() => declineSwap(s.id)}
-                    >
-                      Ablehnen
-                    </button>
-                  </span>
-                </div>
+                <SwapRequest key={s.id} swap={s} onConfirm={() => confirmSwap(s)} onDecline={() => declineSwap(s.id)} />
               ))}
-            </div>
+            </section>
           )}
 
           {pendingClaims.length > 0 && (
-            <div className="card">
-              <h3>Offene Schichten – Freiwillige</h3>
+            <section className="section" style={{ marginBottom: 24 }}>
+              <h2>Freiwillige für offene Schichten</h2>
               {pendingClaims.map((c) => (
-                <div className="shift-line" key={c.id}>
-                  <span className="tag">
-                    {c.shifts ? new Date(c.shifts.date).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : ""}
-                  </span>
-                  <span>
-                    {c.claimant?.name ?? "?"} kann übernehmen
-                    {c.shifts ? ` (${c.shifts.shift_type === "frueh" ? "Früh" : "Spät"})` : ""}
-                  </span>
-                  <span className="row-actions">
-                    <button style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }} onClick={() => confirmClaim(c)}>
-                      Bestätigen
-                    </button>
-                    <button
-                      className="ghost"
-                      style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                      onClick={() => declineClaim(c.id)}
-                    >
-                      Ablehnen
-                    </button>
-                  </span>
-                </div>
+                <ClaimRequest key={c.id} claim={c} onConfirm={() => confirmClaim(c)} onDecline={() => declineClaim(c.id)} />
               ))}
-            </div>
+            </section>
           )}
+
+          <table className="plan">
+            <thead>
+              <tr>
+                <th>Tag</th>
+                {SLOT_COLUMNS.map((c) => (
+                  <th key={c.label}>{c.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {svcDays.map((d, i) => {
+                const dateStr = svcDateStrs[i];
+                const specialDay = specialDays.find((sd) => sd.date === dateStr);
+                return (
+                  <tr key={dateStr}>
+                    <td>
+                      <button
+                        className={specialDay ? "plan-day special" : "plan-day"}
+                        onClick={() => setPlanSheet({ date: dateStr, shiftId: null })}
+                        aria-label={`${fmtDayLong(d)}${specialDay ? `, ${specialDay.label}` : ""}, Tag bearbeiten`}
+                      >
+                        {DAY_NAMES[isoDayOfWeek(d)].slice(0, 2)} {d.getDate()}
+                      </button>
+                    </td>
+                    {SLOT_COLUMNS.map((c) => (
+                      <td key={c.label}>
+                        <div className={c.type === "spaet" ? "slots two" : "slots"}>
+                          {slotShifts(dateStr, c).map((s) => (
+                            <button
+                              key={s.id}
+                              className={s.employee_id ? "slot" : "slot open"}
+                              onClick={() => setPlanSheet({ date: dateStr, shiftId: s.id })}
+                              aria-label={`${s.employee_id ? employeeName(s.employee_id) : "Offen"}, ${c.label}, ${fmtRange(s.start_time, s.end_time)}`}
+                            >
+                              {s.employee_id ? shortName(s.employee_id) : "Offen"}
+                            </button>
+                          ))}
+                          {Array.from({ length: missingSlots(dateStr, c) }, (_, n) => (
+                            <button
+                              key={n}
+                              className="slot missing"
+                              onClick={() => addShift(dateStr, c.type, c.role)}
+                              aria-label={`${c.label} am ${fmtDayLong(d)} fehlt, Schicht anlegen`}
+                            >
+                              Fehlt
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p className="hint" style={{ marginTop: 12 }}>
+            Tippe auf einen Namen, um Person oder Zeit zu ändern, und auf den Tag, um Schichten hinzuzufügen. „Fehlt“ legt
+            eine laut Personalbedarf nötige Schicht an. Gelb unterstrichen sind Sondertage.
+          </p>
 
           {swapLog.length > 0 && (
-            <div className="card">
-              <h3>Schichttausch-Protokoll ({monthLabel(planMonth)})</h3>
-              <p className="hint">Bestätigte Schichttausche.</p>
-              {swapLog.map((a) => (
-                <div className="shift-line" key={a.id}>
-                  <span className="tag">{new Date(a.date).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}</span>
-                  <span>{a.change_summary}</span>
-                  <span className="who">
-                    {new Date(a.changed_at).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}{" "}
-                    {new Date(a.changed_at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="card">
-            <button onClick={autoFillMonth} disabled={autoPlanning}>
-              {autoPlanning ? "Plane…" : "✨ Dienstplan automatisch besetzen"}
-            </button>
-            <p className="hint" style={{ marginBottom: 0 }}>
-              Besetzt offene Schichten für {monthLabel(planMonth)} anhand der Verfügbarkeiten möglichst gleichmäßig
-              nach Schichtanzahl (nur bei "kann"), legt fehlende Schichten laut Personalbedarf an und beachtet die
-              Ausschlüsse aus den Einstellungen. Bereits zugewiesene Schichten bleiben unverändert, das Ergebnis ist
-              ein Entwurf, den du vor dem Veröffentlichen noch anpassen kannst.
-            </p>
-          </div>
-
-          <button onClick={publishShiftMonth}>📣 Dienstplan für {monthLabel(planMonth)} veröffentlichen</button>
-
-          <h3 style={{ marginTop: "1rem" }}>
-            Dienstplan ({savedServiceDays.map((d) => DAY_NAMES[d].slice(0, 2)).join("/")}, {monthLabel(planMonth)})
-          </h3>
-          {svcDays.map((d, i) => {
-            const dateStr = svcDateStrs[i];
-            const dow = isoDayOfWeek(d);
-            const dayReqs = requirements.filter((r) => r.day_of_week === dow);
-            const dayShifts = shifts.filter((s) => s.date === dateStr);
-            const specialDay = specialDays.find((sd) => sd.date === dateStr);
-            const expanded = expandedShiftDay === dateStr;
-            const summary = shiftSummary(dayShifts, dayReqs);
-            return (
-              <div className="card" key={dateStr}>
-                <button
-                  type="button"
-                  className="ghost"
-                  style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", textAlign: "left" }}
-                  onClick={() => {
-                    setExpandedShiftDay(expanded ? null : dateStr);
-                    if (expanded) reorderShiftsByStartTime(dateStr);
-                  }}
-                >
-                  <span style={{ display: "flex", flexDirection: "column", gap: "0.15rem" }}>
-                    <span style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--ink)" }}>
-                      {DAY_NAMES[dow]}, {dateStr}
-                      {specialDay && (
-                        <span className="badge" style={{ marginLeft: "0.5rem" }}>
-                          🎉 {specialDay.label}
-                        </span>
-                      )}
+            <section className="section">
+              <h2>Bestätigte Tausche</h2>
+              <div className="list">
+                {swapLog.map((a) => (
+                  <div className="row" key={a.id}>
+                    <span className="day">{fmtDayShort(a.date)}</span>
+                    <span className="grow">
+                      {a.change_summary}
+                      <span className="sub">
+                        bestätigt {fmtDayShort(new Date(a.changed_at))}{" "}
+                        {new Date(a.changed_at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
+                      </span>
                     </span>
-                    <span style={{ fontWeight: 400, fontSize: "0.72rem", color: "var(--ink-soft)" }}>{summary}</span>
-                  </span>
-                  <span style={{ color: "var(--ink-soft)" }}>{expanded ? "▲" : "▼"}</span>
-                </button>
-                {expanded && (
-                  <div style={{ marginTop: "0.7rem" }}>
-                    {dayReqs.length > 0 && (
-                      <p style={{ fontSize: "0.85rem", color: "#666" }}>
-                        Bedarf:{" "}
-                        {dayReqs
-                          .map((r) => `${r.shift_type}${r.role_tag ? "/" + r.role_tag : ""}: ${r.required_count}`)
-                          .join(", ")}
-                      </p>
-                    )}
-                    <table className="stack">
-                      <thead>
-                        <tr>
-                          <th>Schicht</th>
-                          <th>Rolle</th>
-                          <th>Zeit</th>
-                          <th>Mitarbeiter (Verfügbarkeit)</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {dayShifts.map((s) => {
-                          const [sh, sm] = timeParts(s.start_time);
-                          const [eh, em] = timeParts(s.end_time);
-                          return (
-                          <tr key={s.id}>
-                            <td data-label="Schicht">{s.shift_type === "frueh" ? "Früh" : "Spät"}</td>
-                            <td data-label="Rolle">{s.role_tag ?? "—"}</td>
-                            <td data-label="Zeit">
-                              <div className="row-actions" style={{ flexWrap: "wrap" }}>
-                                <select value={sh} onChange={(e) => updateShiftTime(s.id, { start_time: `${e.target.value}:${sm}` })}>
-                                  {HOUR_OPTIONS.map((h) => (
-                                    <option key={h} value={h}>{h}</option>
-                                  ))}
-                                </select>
-                                <span>:</span>
-                                <select value={sm} onChange={(e) => updateShiftTime(s.id, { start_time: `${sh}:${e.target.value}` })}>
-                                  {MINUTE_OPTIONS.map((m) => (
-                                    <option key={m} value={m}>{m}</option>
-                                  ))}
-                                </select>
-                                <span>–</span>
-                                <select value={eh} onChange={(e) => updateShiftTime(s.id, { end_time: `${e.target.value}:${em}` })}>
-                                  {HOUR_OPTIONS.map((h) => (
-                                    <option key={h} value={h}>{h}</option>
-                                  ))}
-                                </select>
-                                <span>:</span>
-                                <select value={em} onChange={(e) => updateShiftTime(s.id, { end_time: `${eh}:${e.target.value}` })}>
-                                  {MINUTE_OPTIONS.map((m) => (
-                                    <option key={m} value={m}>{m}</option>
-                                  ))}
-                                </select>
-                              </div>
-                            </td>
-                            <td data-label="Mitarbeiter">
-                              <select value={s.employee_id ?? ""} onChange={(e) => assignShift(s.id, e.target.value || null)}>
-                                <option value="">– wählen –</option>
-                                <optgroup label="Mitarbeiter">
-                                  {nonAdminEmployees.map((emp) => (
-                                    <option key={emp.id} value={emp.id}>
-                                      {emp.name} ({availabilityFor(emp.id, d, dateStr, s.start_time)})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                                {adminEmployees.length > 0 && (
-                                  <optgroup label="Admins">
-                                    {adminEmployees.map((emp) => (
-                                      <option key={emp.id} value={emp.id}>
-                                        {emp.name} ({availabilityFor(emp.id, d, dateStr, s.start_time)})
-                                      </option>
-                                    ))}
-                                  </optgroup>
-                                )}
-                              </select>
-                            </td>
-                            <td data-label="">
-                              <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => deleteShift(s.id)}>✕</button>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                    {(savedFruehDays.includes(dow) || specialDay?.frueh_exception) && (
-                      <>
-                        <button className="ghost" onClick={() => addShift(dateStr, "frueh", "kueche")}>+ Früh/Küche</button>{" "}
-                        <button className="ghost" onClick={() => addShift(dateStr, "frueh", "service")}>+ Früh/Service</button>{" "}
-                      </>
-                    )}
-                    <button className="ghost" onClick={() => addShift(dateStr, "spaet", null)}>+ Spät</button>
                   </div>
-                )}
+                ))}
               </div>
-            );
-          })}
+            </section>
+          )}
+          {planSheetContent()}
         </>
       )}
 
       {tab === "back" && (
         <>
-          {unassignedBakeEntries.length > 0 && publishWarningAck && (
-            <div className="card card-attention">
-              <p className="hint warn" style={{ margin: 0 }}>
-                {unassignedBakeEntries.length} Backeintrag{unassignedBakeEntries.length > 1 ? "e" : ""} ohne zugeordnete
-                Truppe. Truppe zuweisen oder trotzdem veröffentlichen?
+          <div className="page-head">
+            <PeriodNav
+              title={`${formatDayMonth(planWeek)}–${formatDayMonth(addDays(planWeek, 6))}`}
+              onPrev={() => setPlanWeek((w) => addWeeks(w, -1))}
+              onNext={() => setPlanWeek((w) => addWeeks(w, 1))}
+              onToday={() => setPlanWeek(weekStartOf(new Date()))}
+            />
+            <p>
+              {bakeEntries.length === 0
+                ? "Noch keine Kuchen eingeplant"
+                : `${bakeEntries.some((b) => b.status === "draft") ? "Entwurf" : "Veröffentlicht"}, ${bakeEntries.length} Kuchen`}
+            </p>
+          </div>
+          {unassignedBakeEntries.length > 0 && publishWarningAck ? (
+            <div className="card" style={{ marginBottom: 20 }}>
+              <p>
+                {unassignedBakeEntries.length === 1
+                  ? "Ein Kuchen hat noch keine Truppe."
+                  : `${unassignedBakeEntries.length} Kuchen haben noch keine Truppe.`}{" "}
+                Trotzdem veröffentlichen?
               </p>
-              <button style={{ marginTop: "0.5rem" }} onClick={() => publishBakeWeek(true)}>
-                Trotzdem veröffentlichen
-              </button>{" "}
-              <button className="ghost" onClick={() => setPublishWarningAck(false)}>
-                Abbrechen
-              </button>
-            </div>
-          )}
-          <button
-            onClick={() => {
-              if (unassignedBakeEntries.length > 0) setPublishWarningAck(true);
-              else publishBakeWeek();
-            }}
-          >
-            📣 Backplan für Woche {weekLabel(planWeek)} veröffentlichen
-          </button>
-
-          <h3 style={{ marginTop: "1rem" }}>
-            Backplan ({savedBakeDays.map((d) => DAY_NAMES[d].slice(0, 2)).join("/")}, außerhalb Öffnungszeiten,{" "}
-            Woche {weekLabel(planWeek)})
-          </h3>
-          {bkDays.map((d, i) => {
-            const dateStr = bkDateStrs[i];
-            const dow = isoDayOfWeek(d);
-            const dayEntries = bakeEntries.filter((b) => b.date === dateStr);
-            const expanded = expandedBakeDay === dateStr;
-            const missingTeamCount = dayEntries.filter((b) => !b.bake_team_id).length;
-            return (
-              <div className="card" key={dateStr}>
-                <button
-                  type="button"
-                  className="ghost"
-                  style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", textAlign: "left" }}
-                  onClick={() => setExpandedBakeDay((prev) => (prev === dateStr ? null : dateStr))}
-                >
-                  <span style={{ display: "flex", flexDirection: "column", gap: "0.15rem" }}>
-                    <span style={{ fontWeight: 700, fontSize: "0.95rem", color: "var(--ink)" }}>
-                      {DAY_NAMES[dow]}, {dateStr}
-                    </span>
-                    <span style={{ fontWeight: 400, fontSize: "0.72rem", color: "var(--ink-soft)" }}>
-                      {dayEntries.length === 0
-                        ? "Keine Einträge"
-                        : `${dayEntries.length} Kuchen${missingTeamCount > 0 ? ` · ${missingTeamCount} ohne Truppe` : ""}`}
-                    </span>
-                  </span>
-                  <span style={{ color: "var(--ink-soft)" }}>{expanded ? "▲" : "▼"}</span>
+              <div className="actions">
+                <button className="btn" onClick={() => publishBakeWeek(true)}>
+                  Trotzdem veröffentlichen
                 </button>
-                {expanded && (
-                  <div style={{ marginTop: "0.7rem" }}>
-                    <table className="stack">
-                      <thead>
-                        <tr>
-                          <th>Kuchen</th>
-                          <th>Menge</th>
-                          <th>Truppe</th>
-                          <th>Kategorie</th>
-                          <th>Notiz</th>
-                          <th />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {dayEntries.map((b) => {
-                          const collisions = collisionsFor(dateStr, b.bake_team_id);
-                          return (
-                            <tr key={b.id}>
-                              <td data-label="Kuchen">
-                                <select
-                                  value={b.cake_item_id}
-                                  onChange={(e) => updateBakeEntry(b.id, { cake_item_id: e.target.value })}
-                                >
+                <button className="btn text" onClick={() => setPublishWarningAck(false)}>
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              className="btn"
+              disabled={!bakeEntries.some((b) => b.status === "draft")}
+              style={{ marginBottom: 20 }}
+              onClick={() => {
+                if (unassignedBakeEntries.length > 0) setPublishWarningAck(true);
+                else publishBakeWeek();
+              }}
+            >
+              Veröffentlichen
+            </button>
+          )}
+          <div className="stack-list">
+            {bkDays.map((d, i) => {
+              const dateStr = bkDateStrs[i];
+              const dayEntries = bakeEntries.filter((b) => b.date === dateStr);
+              const expanded = expandedBakeDay === dateStr;
+              const missingTeamCount = dayEntries.filter((b) => !b.bake_team_id).length;
+              return (
+                <div className="fold" key={dateStr}>
+                  <button
+                    type="button"
+                    className="row"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedBakeDay((prev) => (prev === dateStr ? null : dateStr))}
+                  >
+                    <span className="grow">
+                      <span className="strong">{fmtDayLong(d)}</span>
+                      <span className="sub">
+                        {dayEntries.length === 0 ? "Keine Kuchen" : `${dayEntries.length} Kuchen`}
+                        {missingTeamCount > 0 && <span className="alert">, {missingTeamCount} ohne Truppe</span>}
+                      </span>
+                    </span>
+                    <IconChevronDown />
+                  </button>
+                  {expanded && (
+                    <div className="fold-body">
+                      {dayEntries.map((b) => {
+                        const collisions = collisionsFor(dateStr, b.bake_team_id);
+                        return (
+                          <div className="block" key={b.id}>
+                            <div className="fields">
+                              <label className="field wide">
+                                <span className="label">Kuchen</span>
+                                <select value={b.cake_item_id} onChange={(e) => updateBakeEntry(b.id, { cake_item_id: e.target.value })}>
                                   {favoriteCakeItems.length > 0 && (
                                     <optgroup label="Favoriten">
                                       {favoriteCakeItems.map((c) => (
@@ -1508,36 +1505,21 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                                     ))}
                                   </optgroup>
                                 </select>
-                              </td>
-                              <td data-label="Menge">
+                              </label>
+                              <label className="field">
+                                <span className="label">
+                                  Menge ({cakeItems.find((c) => c.id === b.cake_item_id)?.default_unit ?? "Stück"})
+                                </span>
                                 <input
                                   type="number"
+                                  inputMode="numeric"
                                   value={b.quantity}
                                   min={1}
-                                  style={{ width: "4rem" }}
                                   onChange={(e) => updateBakeEntry(b.id, { quantity: Number(e.target.value) })}
                                 />
-                              </td>
-                              <td data-label="Truppe">
-                                <select
-                                  value={b.bake_team_id ?? ""}
-                                  onChange={(e) => updateBakeEntry(b.id, { bake_team_id: e.target.value || null })}
-                                >
-                                  <option value="">– wählen –</option>
-                                  {bakeTeams.map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.name}
-                                    </option>
-                                  ))}
-                                </select>
-                                {!b.bake_team_id && <p className="hint warn" style={{ margin: "0.2rem 0 0" }}>Keine Truppe</p>}
-                                {collisions.length > 0 && (
-                                  <p className="hint warn" style={{ margin: "0.2rem 0 0" }}>
-                                    ⚠ {collisions.join(", ")} hat heute auch Service-Schicht
-                                  </p>
-                                )}
-                              </td>
-                              <td data-label="Kategorie">
+                              </label>
+                              <label className="field">
+                                <span className="label">Kategorie</span>
                                 <select
                                   value={b.category}
                                   onChange={(e) => updateBakeEntry(b.id, { category: e.target.value as "kuchen" | "boden" })}
@@ -1545,72 +1527,92 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                                   <option value="kuchen">Kuchen</option>
                                   <option value="boden">Böden</option>
                                 </select>
-                              </td>
-                              <td data-label="Notiz">
+                              </label>
+                              <label className="field wide">
+                                <span className="label">Truppe</span>
+                                <select
+                                  value={b.bake_team_id ?? ""}
+                                  onChange={(e) => updateBakeEntry(b.id, { bake_team_id: e.target.value || null })}
+                                >
+                                  <option value="">Noch keine Truppe</option>
+                                  {bakeTeams.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                {collisions.length > 0 && (
+                                  <span className="sub alert">{joinNames(collisions)}: an dem Tag auch im Dienstplan</span>
+                                )}
+                              </label>
+                              <label className="field wide">
+                                <span className="label">Notiz</span>
+                                {/* Speichert beim Verlassen des Feldes statt bei jedem Buchstaben. */}
                                 <input
+                                  key={b.note ?? ""}
                                   type="text"
                                   placeholder="z. B. Sorte"
-                                  value={b.note ?? ""}
-                                  style={{ width: "7rem" }}
-                                  onChange={(e) => updateBakeEntry(b.id, { note: e.target.value || null })}
+                                  defaultValue={b.note ?? ""}
+                                  onBlur={(e) => e.target.value !== (b.note ?? "") && updateBakeEntry(b.id, { note: e.target.value || null })}
                                 />
-                              </td>
-                              <td data-label="">
-                                <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => deleteBakeEntry(b.id)}>✕</button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                    <button className="ghost" onClick={() => addBakeEntry(dateStr)}>+ Kuchen hinzufügen</button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                              </label>
+                            </div>
+                            <button className="btn text danger flush" onClick={() => confirm(`${cakeItems.find((c) => c.id === b.cake_item_id)?.name ?? "Kuchen"} am ${fmtDayLong(d)} entfernen?`) && deleteBakeEntry(b.id)}>
+                              Kuchen entfernen
+                            </button>
+                          </div>
+                        );
+                      })}
+                      <button className="btn quiet" style={{ marginTop: 8 }} onClick={() => addBakeEntry(dateStr)}>
+                        Kuchen hinzufügen
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </>
       )}
 
       {tab === "einstellungen" && (
-        <>
+        <div className="stack-list">
           <SettingsSection
             title="Benachrichtigungen"
             subtitle={
               push.state === "subscribed"
-                ? "Push-Benachrichtigungen aktiv auf diesem Gerät"
+                ? "Auf diesem Gerät aktiv"
                 : push.state === "unsupported"
                 ? "Von diesem Browser nicht unterstützt"
                 : push.state === "denied"
-                ? "Erlaubnis wurde verweigert"
-                : "Push-Benachrichtigungen nicht aktiviert"
+                ? "Vom Browser gesperrt"
+                : "Auf diesem Gerät nicht aktiviert"
             }
           >
             <p className="hint" style={{ marginTop: 0 }}>
-              Aktiviert für dieses Gerät/diesen Browser eine echte Push-Benachrichtigung (auch außerhalb der App),
-              sobald ein angenommener Schichttausch auf Bestätigung wartet oder jemand seine Verfügbarkeit
-              eingereicht hat.
+              Meldet sich auf diesem Gerät, wenn ein Schichttausch auf Bestätigung wartet oder jemand seine
+              Verfügbarkeit eingereicht hat, auch bei geschlossener App.
             </p>
             <PushToggleButton state={push.state} busy={push.busy} error={push.error} onToggle={push.toggle} />
           </SettingsSection>
 
           <SettingsSection
             title="Abrechnungszeitraum"
-            subtitle={`Beginnt am ${billingStartDay}. · aktuell ${formatDayMonth(previewPeriod.start)}–${formatDayMonth(previewPeriod.end)}`}
+            subtitle={`Beginnt am ${billingStartDay}., aktuell ${formatDayMonth(previewPeriod.start)}–${formatDayMonth(previewPeriod.end)}`}
           >
             <div className="field">
-              <label>Abrechnungszeitraum beginnt am Tag des Monats</label>
-              <div className="row-actions">
+              <span className="label">Beginnt am Tag des Monats (1 bis 28)</span>
+              <div className="actions">
                 <input
                   type="number"
                   min={1}
                   max={28}
-                  style={{ width: "5rem" }}
+                  className="w-num"
                   value={billingStartDay}
                   onChange={(e) => setBillingStartDay(Number(e.target.value))}
                 />
                 <button
-                  className="ghost"
+                  className="btn quiet"
                   disabled={savingSettings}
                   onClick={() => saveBillingStartDay(billingStartDay)}
                 >
@@ -1618,24 +1620,23 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                 </button>
               </div>
               <p className="hint">
-                Gilt für die "voraussichtlichen Stunden" im Kalender jedes Mitarbeiters. 1 = klassischer
-                Kalendermonat.
+                Gilt für Stundenzettel und die voraussichtlichen Stunden im Kalender. 1 ist der normale Kalendermonat.
               </p>
             </div>
           </SettingsSection>
 
           <SettingsSection
-            title="Öffnungs- & Back-Tage"
-            subtitle={`Service: ${savedServiceDays.map((d) => DAY_NAMES[d].slice(0, 2)).join("/")} · Backen: ${savedBakeDays.map((d) => DAY_NAMES[d].slice(0, 2)).join("/")} · Früh: ${savedFruehDays.length > 0 ? savedFruehDays.map((d) => DAY_NAMES[d].slice(0, 2)).join("/") : "nie normalerweise"}`}
+            title="Öffnungs- und Back-Tage"
+            subtitle={`Service: ${savedServiceDays.map((d) => DAY_NAMES[d].slice(0, 2)).join(", ")}. Backen: ${savedBakeDays.map((d) => DAY_NAMES[d].slice(0, 2)).join(", ")}. Früh: ${savedFruehDays.length > 0 ? savedFruehDays.map((d) => DAY_NAMES[d].slice(0, 2)).join(", ") : "nie"}`}
           >
             <div className="field">
-              <label>An diesen Tagen ist Service (Dienstplan)</label>
-              <div className="day-toggle-row">
+              <span className="label">Café geöffnet (Dienstplan)</span>
+              <div className="choices days">
                 {DAY_NAMES.map((name, idx) => (
                   <button
                     key={name}
                     type="button"
-                    className={serviceDays.includes(idx) ? "" : "ghost"}
+                    className={serviceDays.includes(idx) ? "on" : ""} aria-pressed={serviceDays.includes(idx)}
                     onClick={() => toggleDay(serviceDays, setServiceDaysState, idx)}
                   >
                     {name.slice(0, 2)}
@@ -1644,14 +1645,14 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               </div>
             </div>
 
-            <div className="field" style={{ marginTop: "0.8rem" }}>
-              <label>An diesen Tagen wird gebacken (Backplan, außerhalb Öffnungszeiten)</label>
-              <div className="day-toggle-row">
+            <div className="field">
+              <span className="label">Backtage (Backplan)</span>
+              <div className="choices days">
                 {DAY_NAMES.map((name, idx) => (
                   <button
                     key={name}
                     type="button"
-                    className={bakeDays.includes(idx) ? "" : "ghost"}
+                    className={bakeDays.includes(idx) ? "on" : ""} aria-pressed={bakeDays.includes(idx)}
                     onClick={() => toggleDay(bakeDays, setBakeDaysState, idx)}
                   >
                     {name.slice(0, 2)}
@@ -1660,20 +1661,21 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               </div>
             </div>
 
-            <div className="field" style={{ marginTop: "0.8rem" }}>
-              <label>Feste Truppe je Back-Tag (optional)</label>
+            <div className="field">
+              <span className="label">Feste Truppe je Backtag (optional)</span>
               <p className="hint" style={{ marginTop: 0 }}>
-                Ist hier eine Truppe hinterlegt, wird sie beim Anlegen eines neuen Backeintrags an diesem Wochentag
-                automatisch vorausgewählt, statt sie jedes Mal manuell zu setzen.
+                Wird bei neuen Kuchen an diesem Wochentag automatisch vorausgewählt.
               </p>
               {savedBakeDays.map((dow) => (
-                <div key={dow} className="row-actions" style={{ marginTop: "0.3rem" }}>
-                  <span style={{ width: "6rem" }}>{DAY_NAMES[dow]}</span>
+                <div key={dow} className="actions" style={{ marginTop: 8, flexWrap: "nowrap" }}>
+                  <span style={{ width: 96, flex: "none" }}>{DAY_NAMES[dow]}</span>
                   <select
+                    className="grow"
+                    aria-label={`Truppe am ${DAY_NAMES[dow]}`}
                     value={bakeTeamDays.find((t) => t.day_of_week === dow)?.bake_team_id ?? ""}
                     onChange={(e) => setBakeTeamDay(dow, e.target.value || null)}
                   >
-                    <option value="">– immer manuell wählen –</option>
+                    <option value="">jedes Mal wählen</option>
                     {bakeTeams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
@@ -1684,14 +1686,14 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               ))}
             </div>
 
-            <div className="field" style={{ marginTop: "0.8rem" }}>
-              <label>An diesen Tagen ist normalerweise eine Frühschicht</label>
-              <div className="day-toggle-row">
+            <div className="field">
+              <span className="label">Tage mit Frühschicht</span>
+              <div className="choices days">
                 {DAY_NAMES.map((name, idx) => (
                   <button
                     key={name}
                     type="button"
-                    className={fruehDays.includes(idx) ? "" : "ghost"}
+                    className={fruehDays.includes(idx) ? "on" : ""} aria-pressed={fruehDays.includes(idx)}
                     onClick={() => toggleDay(fruehDays, setFruehDaysState, idx)}
                   >
                     {name.slice(0, 2)}
@@ -1699,19 +1701,18 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                 ))}
               </div>
               <p className="hint">
-                Ausnahmen für einzelne Tage (Feiertage, Muttertag, ...) werden weiter unten über "Sondertage"
-                verwaltet, nicht hier. Leere Auswahl ist erlaubt (nie normalerweise).
+                Einzelne Ausnahmen wie Feiertage legst du weiter unten bei „Sondertage“ an.
               </p>
             </div>
 
             {(serviceDays.length === 0 || bakeDays.length === 0) && (
-              <p className="hint warn">Service- und Back-Tage brauchen mindestens einen Tag.</p>
+              <p className="hint warn">Öffnungs- und Backtage brauchen mindestens einen Tag.</p>
             )}
             {dayRulesDirty && serviceDays.length > 0 && bakeDays.length > 0 && (
-              <p className="hint warn">Ungespeicherte Änderung — wirkt sich erst nach "Tage speichern" auf die Planung aus.</p>
+              <p className="hint warn">Noch nicht gespeichert, die Planung nutzt weiter die alten Tage.</p>
             )}
             <button
-              style={{ marginTop: "0.3rem" }}
+              className="btn"
               disabled={savingSettings || serviceDays.length === 0 || bakeDays.length === 0 || !dayRulesDirty}
               onClick={saveDayRules}
             >
@@ -1721,99 +1722,68 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
 
           <SettingsSection title="Personalbedarf" subtitle="Mindestbesetzung je Wochentag">
             <p className="hint" style={{ marginTop: 0 }}>
-              Legt fest, wie viele Personen je Schicht mindestens gebraucht werden — erscheint in
-              der Schichtplanung als "Bedarf" und fließt in die Zusammenfassung der zugeklappten
-              Tageskarten ein (z. B. zeigt "Früh 1/2" eine Lücke, auch wenn dafür noch gar keine
-              zweite Schicht angelegt wurde).
+              So viele Personen brauchst du mindestens. Lücken erscheinen im Dienstplan als „Fehlt“.
             </p>
             {savedServiceDays.map((dow) => (
-              <div key={dow} style={{ borderTop: "1px solid var(--border)", paddingTop: "0.6rem", marginTop: "0.6rem" }}>
-                <label className="label-caps" style={{ display: "block", marginBottom: "0.4rem" }}>
-                  {DAY_NAMES[dow]}
-                </label>
-                <div className="row-actions" style={{ flexWrap: "wrap" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.8rem" }}>
-                    Früh/Küche
-                    <input
-                      type="number"
-                      min={0}
-                      style={{ width: "4rem" }}
-                      value={requirementCount(dow, "frueh", "kueche")}
-                      onChange={(e) => setStaffingRequirement(dow, "frueh", "kueche", Math.max(0, Number(e.target.value)))}
-                    />
-                  </label>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.8rem" }}>
-                    Früh/Service
-                    <input
-                      type="number"
-                      min={0}
-                      style={{ width: "4rem" }}
-                      value={requirementCount(dow, "frueh", "service")}
-                      onChange={(e) => setStaffingRequirement(dow, "frueh", "service", Math.max(0, Number(e.target.value)))}
-                    />
-                  </label>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.3rem", fontSize: "0.8rem" }}>
-                    Spät
-                    <input
-                      type="number"
-                      min={0}
-                      style={{ width: "4rem" }}
-                      value={requirementCount(dow, "spaet", null)}
-                      onChange={(e) => setStaffingRequirement(dow, "spaet", null, Math.max(0, Number(e.target.value)))}
-                    />
-                  </label>
+              <div className="block" key={dow}>
+                <h3 style={{ marginBottom: 8 }}>{DAY_NAMES[dow]}</h3>
+                <div className="fields" style={{ gridTemplateColumns: "1fr 1fr 1fr", marginBottom: 0 }}>
+                  {SLOT_COLUMNS.map((c) => (
+                    <label className="field" key={c.label}>
+                      <span className="label">{shiftLabel(c.type, c.role)}</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        value={requirementCount(dow, c.type, c.role)}
+                        onChange={(e) => setStaffingRequirement(dow, c.type, c.role, Math.max(0, Number(e.target.value)))}
+                      />
+                    </label>
+                  ))}
                 </div>
               </div>
             ))}
           </SettingsSection>
 
           <SettingsSection
-            title="Automatische Planung – Ausschlüsse"
+            title="Ausschlüsse beim automatischen Besetzen"
             subtitle={exclusionsMissing ? "Migration 0037 fehlt noch" : `${exclusions.length} Regel${exclusions.length === 1 ? "" : "n"}`}
           >
             <p className="hint" style={{ marginTop: 0 }}>
-              Zusätzliche Regeln für "Dienstplan automatisch besetzen" (Schichtplanung). Verfügbarkeit
-              ("kann"/"kann nicht") wird ohnehin beachtet; hier legst du fest, was darüber hinaus nie
-              automatisch vergeben werden soll. Manuell kannst du weiterhin alles zuweisen.
+              Die Verfügbarkeit wird immer beachtet. Hier legst du fest, was darüber hinaus nie automatisch
+              vergeben wird. Von Hand kannst du weiterhin alles zuweisen.
             </p>
             {exclusionsMissing ? (
               <p className="hint warn">
-                Die Tabelle <code>planning_exclusions</code> existiert noch nicht — bitte die Migration{" "}
+                Die Tabelle <code>planning_exclusions</code> existiert noch nicht. Bitte die Migration{" "}
                 <code>0037_planning_exclusions.sql</code> in Supabase ausführen. Bis dahin plant die
                 Automatik ohne Ausschlüsse.
               </p>
             ) : (
               <>
-                {exclusions.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Noch keine Ausschlüsse.</p>}
+                {exclusions.length === 0 && <p className="empty">Noch keine Ausschlüsse</p>}
                 {exclusions.map((ex) => (
-                  <div className="shift-line" key={ex.id}>
-                    <span>{describeExclusion(ex)}</span>
-                    <span className="row-actions">
-                      <button
-                        className="ghost"
-                        style={{ padding: "0.3rem 0.55rem" }}
-                        onClick={() => deleteExclusion(ex.id)}
-                        aria-label="Ausschluss löschen"
-                      >
-                        ✕
-                      </button>
-                    </span>
+                  <div className="row" key={ex.id}>
+                    <span className="grow">{describeExclusion(ex)}</span>
+                    <button className="icon-btn" onClick={() => deleteExclusion(ex.id)} aria-label="Ausschluss löschen">
+                      <IconClose />
+                    </button>
                   </div>
                 ))}
-                <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.6rem", marginTop: "0.6rem" }}>
-                  <div className="field">
-                    <label>Person</label>
+                <div style={{ marginTop: 16 }}>
+                  <label className="field">
+                    <span className="label">Person</span>
                     <select value={exclEmployee} onChange={(e) => setExclEmployee(e.target.value)}>
-                      <option value="">– wählen –</option>
+                      <option value="">Bitte wählen</option>
                       {nonAdminEmployees.map((emp) => (
                         <option key={emp.id} value={emp.id}>
                           {emp.name}
                         </option>
                       ))}
                     </select>
-                  </div>
-                  <div className="field">
-                    <label>Regel</label>
+                  </label>
+                  <label className="field">
+                    <span className="label">Regel</span>
                     <select
                       value={exclType}
                       onChange={(e) => {
@@ -1823,13 +1793,13 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                     >
                       <option value="shift_kind">nie in dieser Schichtart</option>
                       <option value="weekday">nie an diesem Wochentag</option>
-                      <option value="together">nie zusammen mit …</option>
+                      <option value="together">nie zusammen mit</option>
                     </select>
-                  </div>
-                  <div className="field">
-                    <label>{exclType === "together" ? "Andere Person" : exclType === "weekday" ? "Wochentag" : "Schichtart"}</label>
+                  </label>
+                  <label className="field">
+                    <span className="label">{exclType === "together" ? "Andere Person" : exclType === "weekday" ? "Wochentag" : "Schichtart"}</span>
                     <select value={exclValue} onChange={(e) => setExclValue(e.target.value)}>
-                      <option value="">– wählen –</option>
+                      <option value="">Bitte wählen</option>
                       {exclType === "shift_kind" &&
                         (Object.keys(SHIFT_KIND_LABEL) as ShiftKind[]).map((k) => (
                           <option key={k} value={k}>
@@ -1851,8 +1821,8 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                             </option>
                           ))}
                     </select>
-                  </div>
-                  <button disabled={!exclEmployee || !exclValue} onClick={addExclusion}>
+                  </label>
+                  <button className="btn quiet" disabled={!exclEmployee || !exclValue} onClick={addExclusion}>
                     Regel hinzufügen
                   </button>
                 </div>
@@ -1865,26 +1835,25 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
             subtitle={specialDays.length === 0 ? "Keine angelegt" : `${specialDays.length} Termin${specialDays.length === 1 ? "" : "e"}`}
           >
             <p className="hint" style={{ marginTop: 0 }}>
-              Für Feiertage, Muttertag & Co., an denen zusätzlich geöffnet ist und/oder zusätzlich eine
-              Frühschicht angeboten wird — der Tag erscheint dann automatisch im Dienstplan oben und in der
-              Verfügbarkeitsabfrage der Mitarbeiter.
+              Feiertage, Muttertag und Ähnliches. Der Tag erscheint automatisch im Dienstplan und in der
+              Verfügbarkeitsabfrage.
             </p>
-            <div className="row-actions" style={{ flexWrap: "wrap" }}>
-              <select value={sdDay} onChange={(e) => setSdDay(Number(e.target.value))}>
+            <div className="fields" style={{ gridTemplateColumns: "72px 1fr 92px", gap: 8 }}>
+              <select aria-label="Tag" value={sdDay} onChange={(e) => setSdDay(Number(e.target.value))}>
                 {Array.from({ length: daysInMonthCount(sdYear, sdMonth) }, (_, i) => i + 1).map((d) => (
                   <option key={d} value={d}>
                     {d}
                   </option>
                 ))}
               </select>
-              <select value={sdMonth} onChange={(e) => setSdMonth(Number(e.target.value))}>
+              <select aria-label="Monat" value={sdMonth} onChange={(e) => setSdMonth(Number(e.target.value))}>
                 {MONTH_NAMES.map((name, idx) => (
                   <option key={name} value={idx + 1}>
                     {name}
                   </option>
                 ))}
               </select>
-              <select value={sdYear} onChange={(e) => setSdYear(Number(e.target.value))}>
+              <select aria-label="Jahr" value={sdYear} onChange={(e) => setSdYear(Number(e.target.value))}>
                 {[todaySd.getFullYear(), todaySd.getFullYear() + 1].map((y) => (
                   <option key={y} value={y}>
                     {y}
@@ -1892,54 +1861,45 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                 ))}
               </select>
               <input
+                aria-label="Bezeichnung des Sondertags"
                 placeholder="Bezeichnung, z. B. Muttertag"
-                style={{ flex: 1, minWidth: "10rem" }}
+                className="wide"
                 value={sdLabel}
                 onChange={(e) => setSdLabel(e.target.value)}
               />
             </div>
-            <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginTop: "0.6rem", fontSize: "0.85rem" }}>
+            <label className="check">
               <input
                 type="checkbox"
                 checked={sdServiceException}
                 onChange={(e) => setSdServiceException(e.target.checked)}
               />
-              Zusätzlich geöffnet (auch an sonst schichtfreien Tagen)
+              Café zusätzlich geöffnet
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginTop: "0.3rem", fontSize: "0.85rem" }}>
+            <label className="check">
               <input type="checkbox" checked={sdFruehException} onChange={(e) => setSdFruehException(e.target.checked)} />
               Zusätzlich Frühschicht
             </label>
-            <button className="ghost" style={{ marginTop: "0.6rem" }} onClick={addSpecialDay} disabled={!sdLabel.trim()}>
+            <button className="btn quiet" style={{ marginTop: 8 }} onClick={addSpecialDay} disabled={!sdLabel.trim()}>
               Sondertag hinzufügen
             </button>
-            <ul style={{ listStyle: "none", padding: 0, marginTop: "0.8rem" }}>
+            <div className="list" style={{ marginTop: 16 }}>
               {specialDays.map((sd) => (
-                <li
-                  key={sd.id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    padding: "0.4rem 0",
-                    borderBottom: "1px solid var(--border)"
-                  }}
-                >
-                  <span>
-                    {formatDayMonth(parseDateStr(sd.date))}.{sd.date.slice(0, 4)} — {sd.label}
-                    {sd.service_exception && " · zusätzlich geöffnet"}
-                    {sd.frueh_exception && " · zusätzlich Früh"}
+                <div className="row" key={sd.id}>
+                  <span className="grow">
+                    {sd.label}
+                    <span className="sub">
+                      {fmtDayLong(sd.date)} {sd.date.slice(0, 4)}
+                      {sd.service_exception && ", geöffnet"}
+                      {sd.frueh_exception && ", mit Frühschicht"}
+                    </span>
                   </span>
-                  <button
-                    className="ghost"
-                    style={{ fontSize: "0.65rem", padding: "0.3rem 0.5rem" }}
-                    onClick={() => deleteSpecialDay(sd.id)}
-                  >
-                    entfernen
+                  <button className="icon-btn" onClick={() => confirm(`${sd.label} entfernen?`) && deleteSpecialDay(sd.id)} aria-label={`${sd.label} entfernen`}>
+                    <IconClose />
                   </button>
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </SettingsSection>
 
           <SettingsSection
@@ -1950,61 +1910,63 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               const members = employees.filter((e) => e.bake_team_id === t.id);
               const candidates = employees.filter((e) => e.bake_team_id !== t.id);
               return (
-                <div key={t.id} style={{ borderTop: "1px solid var(--border)", paddingTop: "0.7rem", marginTop: "0.7rem" }}>
-                  <div className="row-actions">
+                <div className="block" key={t.id}>
+                  <div className="actions" style={{ flexWrap: "nowrap" }}>
                     <input
-                      style={{ flex: 1 }}
+                      className="grow"
+                      aria-label="Name der Truppe"
                       defaultValue={t.name}
                       onBlur={(e) => e.target.value.trim() && e.target.value !== t.name && renameBakeTeam(t.id, e.target.value.trim())}
                     />
-                    <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => deleteBakeTeam(t.id)}>
-                      ✕
+                    <button className="icon-btn" onClick={() => confirm(`${t.name} löschen?`) && deleteBakeTeam(t.id)} aria-label={`${t.name} löschen`}>
+                      <IconClose />
                     </button>
                   </div>
-                  <div style={{ margin: "0.5rem 0 0" }}>
-                    {members.length === 0 && (
-                      <p style={{ fontSize: "0.72rem", color: "var(--ink-soft)", margin: 0 }}>Noch keine Mitarbeiter zugeordnet.</p>
-                    )}
+                  {members.length === 0 && <p className="empty">Noch niemand zugeordnet</p>}
+                  <div className="list">
                     {members.map((m) => (
                       <div className="row" key={m.id}>
-                        <span className="day">{m.name}</span>
-                        <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => setEmployeeTeam(m.id, null)}>
-                          entfernen
+                        <span className="grow">{m.name}</span>
+                        <button className="btn text" onClick={() => setEmployeeTeam(m.id, null)}>
+                          Entfernen
                         </button>
                       </div>
                     ))}
                   </div>
                   {candidates.length > 0 && (
-                    <p style={{ marginTop: "0.5rem" }}>
-                      <select
-                        value=""
-                        onChange={(e) => e.target.value && setEmployeeTeam(e.target.value, t.id)}
-                      >
-                        <option value="">+ Mitarbeiter hinzufügen –</option>
-                        {candidates.map((e) => {
-                          const currentTeam = bakeTeams.find((bt) => bt.id === e.bake_team_id);
-                          return (
-                            <option key={e.id} value={e.id}>
-                              {e.name}
-                              {currentTeam ? ` (bisher ${currentTeam.name})` : ""}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </p>
+                    <select
+                      style={{ width: "100%", marginTop: 8 }}
+                      aria-label={`Mitarbeiter zu ${t.name} hinzufügen`}
+                      value=""
+                      onChange={(e) => e.target.value && setEmployeeTeam(e.target.value, t.id)}
+                    >
+                      <option value="">Mitarbeiter hinzufügen</option>
+                      {candidates.map((e) => {
+                        const currentTeam = bakeTeams.find((bt) => bt.id === e.bake_team_id);
+                        return (
+                          <option key={e.id} value={e.id}>
+                            {e.name}
+                            {currentTeam ? ` (bisher ${currentTeam.name})` : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
                   )}
                 </div>
               );
             })}
-            <p className="row-actions" style={{ marginTop: "1rem" }}>
+            <div className="actions" style={{ flexWrap: "nowrap", marginTop: 16 }}>
               <input
-                style={{ flex: 1 }}
+                className="grow"
+                aria-label="Name der neuen Truppe"
                 placeholder="Name der neuen Truppe"
                 value={newTeamName}
                 onChange={(e) => setNewTeamName(e.target.value)}
               />
-              <button className="ghost" onClick={addBakeTeam}>+ Truppe anlegen</button>
-            </p>
+              <button className="btn quiet" onClick={addBakeTeam} disabled={!newTeamName.trim()}>
+                Anlegen
+              </button>
+            </div>
           </SettingsSection>
 
           <SettingsSection
@@ -2012,262 +1974,181 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
             subtitle={
               cakeItems.length === 0
                 ? "Keine hinterlegt"
-                : `${cakeItems.length} Kuchen hinterlegt${favoriteCakeItems.length > 0 ? ` · ${favoriteCakeItems.length} favorisiert` : ""}`
+                : `${cakeItems.length} Kuchen hinterlegt${favoriteCakeItems.length > 0 ? `, ${favoriteCakeItems.length} Favoriten` : ""}`
             }
           >
-            <p style={{ fontSize: "0.85rem", color: "var(--ink-soft)" }}>
-              Nur hier hinterlegte Kuchen stehen bei der Backplanung zur Auswahl. ☆ markiert einen Kuchen als
-              Favorit — Favoriten erscheinen im Kuchen-Dropdown der Backplanung zusätzlich oben in einer eigenen
-              Gruppe. Zum Bearbeiten antippen.
+            <p className="hint" style={{ marginTop: 0 }}>
+              Diese Kuchen stehen im Backplan zur Auswahl. Mit Stern markierte erscheinen dort zuerst.
             </p>
             {cakeItems.map((c) => {
               const expanded = expandedCakeIds.has(c.id);
+              const draft = ingredientDraftFor(c.id);
+              const setDraft = (patch: Partial<typeof draft>) =>
+                setNewIngredientDraft((prev) => ({ ...prev, [c.id]: { ...ingredientDraftFor(c.id), ...patch } }));
               return (
-                <div key={c.id} style={{ borderTop: "1px solid var(--border)", paddingTop: "0.5rem", marginTop: "0.5rem" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                <div key={c.id} style={{ borderTop: "1px solid var(--line)" }}>
+                  <div className="actions" style={{ flexWrap: "nowrap", gap: 4 }}>
                     <button
                       type="button"
-                      className="ghost"
-                      style={{ padding: "0.3rem 0.5rem", fontSize: "1rem", lineHeight: 1 }}
+                      className={c.is_favorite ? "icon-btn on" : "icon-btn"}
+                      style={{ marginLeft: -10 }}
                       onClick={() => updateCakeItem(c.id, { is_favorite: !c.is_favorite })}
-                      title={c.is_favorite ? "Favorit entfernen" : "Als Favorit markieren"}
+                      aria-pressed={c.is_favorite}
+                      aria-label={`${c.name} als Favorit`}
                     >
-                      {c.is_favorite ? "★" : "☆"}
+                      <IconStar />
                     </button>
                     <button
                       type="button"
-                      className="ghost"
-                      style={{ flex: 1, display: "flex", justifyContent: "space-between", alignItems: "center" }}
+                      className="row"
+                      style={{ borderBottom: 0 }}
+                      aria-expanded={expanded}
                       onClick={() => toggleCakeExpanded(c.id)}
                     >
-                      <span>{c.name}</span>
-                      <span style={{ color: "var(--ink-soft)" }}>{expanded ? "▲" : "▼"}</span>
+                      <span className="grow">{c.name}</span>
+                      <IconChevronDown />
                     </button>
                   </div>
                   {expanded && (
-                    <div style={{ marginTop: "0.6rem" }}>
-                      <div className="row-actions">
-                        <input
-                          style={{ flex: 1 }}
-                          defaultValue={c.name}
-                          onBlur={(e) => e.target.value.trim() && e.target.value !== c.name && updateCakeItem(c.id, { name: e.target.value.trim() })}
-                        />
-                        <input
-                          style={{ width: "5.5rem" }}
-                          defaultValue={c.default_unit}
-                          onBlur={(e) =>
-                            e.target.value.trim() && e.target.value !== c.default_unit && updateCakeItem(c.id, { default_unit: e.target.value.trim() })
-                          }
-                        />
-                        <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => deleteCakeItem(c.id)}>
-                          ✕
-                        </button>
+                    <div style={{ padding: "4px 0 16px" }}>
+                      <div className="fields" style={{ gridTemplateColumns: "1fr 96px" }}>
+                        <label className="field">
+                          <span className="label">Name</span>
+                          <input
+                            defaultValue={c.name}
+                            onBlur={(e) => e.target.value.trim() && e.target.value !== c.name && updateCakeItem(c.id, { name: e.target.value.trim() })}
+                          />
+                        </label>
+                        <label className="field">
+                          <span className="label">Einheit</span>
+                          <input
+                            defaultValue={c.default_unit}
+                            onBlur={(e) =>
+                              e.target.value.trim() && e.target.value !== c.default_unit && updateCakeItem(c.id, { default_unit: e.target.value.trim() })
+                            }
+                          />
+                        </label>
                       </div>
-                      <p style={{ margin: "0.5rem 0 0" }}>
-                        <label className="label-caps">
-                          Zutatenliste
-                        </label>
-                        <ul style={{ listStyle: "none", padding: 0, margin: "0.3rem 0 0" }}>
-                          {recipeIngredients
-                            .filter((i) => i.cake_item_id === c.id)
-                            .map((i) => (
-                              <li
-                                key={i.id}
-                                style={{
-                                  display: "flex",
-                                  justifyContent: "space-between",
-                                  alignItems: "center",
-                                  padding: "0.25rem 0",
-                                  borderBottom: "1px solid var(--border)",
-                                  fontSize: "0.85rem"
-                                }}
-                              >
-                                <span>
-                                  {i.quantity != null && `${i.quantity} `}
-                                  {i.unit && `${i.unit} `}
-                                  {i.ingredient}
-                                  {i.note && <span style={{ color: "var(--ink-soft)" }}> — {i.note}</span>}
-                                </span>
-                                <button
-                                  className="ghost"
-                                  style={{ fontSize: "0.65rem", padding: "0.2rem 0.4rem" }}
-                                  onClick={() => deleteRecipeIngredient(i.id)}
-                                >
-                                  ✕
-                                </button>
-                              </li>
-                            ))}
-                        </ul>
-                        <div className="row-actions" style={{ flexWrap: "wrap", marginTop: "0.4rem" }}>
-                          <input
-                            style={{ width: "4.5rem" }}
-                            placeholder="Menge"
-                            value={newIngredientDraft[c.id]?.quantity ?? ""}
-                            onChange={(e) =>
-                              setNewIngredientDraft((prev) => ({
-                                ...prev,
-                                [c.id]: { ...ingredientDraftFor(c.id), quantity: e.target.value }
-                              }))
-                            }
-                          />
-                          <input
-                            style={{ width: "4.5rem" }}
-                            placeholder="Einheit"
-                            value={newIngredientDraft[c.id]?.unit ?? ""}
-                            onChange={(e) =>
-                              setNewIngredientDraft((prev) => ({
-                                ...prev,
-                                [c.id]: { ...ingredientDraftFor(c.id), unit: e.target.value }
-                              }))
-                            }
-                          />
-                          <input
-                            style={{ flex: 1, minWidth: "8rem" }}
-                            placeholder="Zutat"
-                            value={newIngredientDraft[c.id]?.ingredient ?? ""}
-                            onChange={(e) =>
-                              setNewIngredientDraft((prev) => ({
-                                ...prev,
-                                [c.id]: { ...ingredientDraftFor(c.id), ingredient: e.target.value }
-                              }))
-                            }
-                          />
-                          <input
-                            style={{ flex: 1, minWidth: "8rem" }}
-                            placeholder="Notiz (optional)"
-                            value={newIngredientDraft[c.id]?.note ?? ""}
-                            onChange={(e) =>
-                              setNewIngredientDraft((prev) => ({
-                                ...prev,
-                                [c.id]: { ...ingredientDraftFor(c.id), note: e.target.value }
-                              }))
-                            }
-                          />
-                          <button className="ghost" onClick={() => addRecipeIngredient(c.id)}>
-                            + Zutat
-                          </button>
-                        </div>
-                      </p>
-                      <p style={{ margin: "0.5rem 0 0" }}>
-                        <label className="label-caps">
-                          Zutaten (Freitext, Fallback ohne Liste oben)
-                          <br />
-                          <textarea
-                            style={{ width: "100%", marginTop: 4 }}
-                            rows={2}
-                            defaultValue={c.ingredients ?? ""}
-                            onBlur={(e) => e.target.value !== (c.ingredients ?? "") && updateCakeItem(c.id, { ingredients: e.target.value || null })}
-                          />
-                        </label>
-                      </p>
-                      <p style={{ margin: "0.5rem 0 0" }}>
-                        <label className="label-caps">
-                          Backanleitung
-                          <br />
-                          <textarea
-                            style={{ width: "100%", marginTop: 4 }}
-                            rows={3}
-                            defaultValue={c.recipe_note ?? ""}
-                            onBlur={(e) => e.target.value !== (c.recipe_note ?? "") && updateCakeItem(c.id, { recipe_note: e.target.value || null })}
-                          />
-                        </label>
-                      </p>
+                      <span className="label">Zutaten</span>
+                      <div className="list">
+                        {recipeIngredients
+                          .filter((i) => i.cake_item_id === c.id)
+                          .map((i) => (
+                            <div className="row" key={i.id}>
+                              <span className="soft" style={{ width: 80, flex: "none" }}>
+                                {i.quantity != null && `${i.quantity.toLocaleString("de-DE")} `}
+                                {i.unit}
+                              </span>
+                              <span className="grow">
+                                {i.ingredient}
+                                {i.note && <span className="soft">, {i.note}</span>}
+                              </span>
+                              <button className="icon-btn" onClick={() => deleteRecipeIngredient(i.id)} aria-label={`${i.ingredient} entfernen`}>
+                                <IconClose />
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                      <div className="fields" style={{ marginTop: 8, gap: 8 }}>
+                        <input aria-label="Menge" placeholder="Menge" value={draft.quantity} onChange={(e) => setDraft({ quantity: e.target.value })} />
+                        <input aria-label="Einheit" placeholder="Einheit" value={draft.unit} onChange={(e) => setDraft({ unit: e.target.value })} />
+                        <input aria-label="Zutat" placeholder="Zutat" value={draft.ingredient} onChange={(e) => setDraft({ ingredient: e.target.value })} />
+                        <input aria-label="Notiz" placeholder="Notiz (optional)" value={draft.note} onChange={(e) => setDraft({ note: e.target.value })} />
+                      </div>
+                      <button className="btn quiet" onClick={() => addRecipeIngredient(c.id)} disabled={!draft.ingredient.trim()}>
+                        Zutat hinzufügen
+                      </button>
+                      <label className="field" style={{ marginTop: 16 }}>
+                        <span className="label">Zutaten als Freitext (nur ohne Liste sichtbar)</span>
+                        <textarea
+                          rows={2}
+                          defaultValue={c.ingredients ?? ""}
+                          onBlur={(e) => e.target.value !== (c.ingredients ?? "") && updateCakeItem(c.id, { ingredients: e.target.value || null })}
+                        />
+                      </label>
+                      <label className="field" style={{ marginBottom: 8 }}>
+                        <span className="label">Backanleitung</span>
+                        <textarea
+                          rows={3}
+                          defaultValue={c.recipe_note ?? ""}
+                          onBlur={(e) => e.target.value !== (c.recipe_note ?? "") && updateCakeItem(c.id, { recipe_note: e.target.value || null })}
+                        />
+                      </label>
+                      <button className="btn text danger flush" onClick={() => confirm(`${c.name} mit Rezept löschen?`) && deleteCakeItem(c.id)}>
+                        Kuchen löschen
+                      </button>
                     </div>
                   )}
                 </div>
               );
             })}
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: "0.9rem", marginTop: "0.9rem" }}>
-              <p className="row-actions">
-                <input style={{ flex: 1 }} placeholder="Name des neuen Kuchens" value={newCakeName} onChange={(e) => setNewCakeName(e.target.value)} />
-                <input style={{ width: "5.5rem" }} placeholder="Einheit" value={newCakeUnit} onChange={(e) => setNewCakeUnit(e.target.value)} />
-              </p>
-              <p>
-                <label className="label-caps">
-                  Zutaten
-                  <br />
-                  <textarea
-                    style={{ width: "100%", marginTop: 4 }}
-                    rows={2}
-                    value={newCakeIngredients}
-                    onChange={(e) => setNewCakeIngredients(e.target.value)}
-                  />
+            <div className="block">
+              <h3 style={{ marginBottom: 8 }}>Neuer Kuchen</h3>
+              <div className="fields" style={{ gridTemplateColumns: "1fr 96px" }}>
+                <label className="field">
+                  <span className="label">Name</span>
+                  <input value={newCakeName} onChange={(e) => setNewCakeName(e.target.value)} />
                 </label>
-              </p>
-              <p>
-                <label className="label-caps">
-                  Backanleitung
-                  <br />
-                  <textarea
-                    style={{ width: "100%", marginTop: 4 }}
-                    rows={3}
-                    value={newCakeRecipe}
-                    onChange={(e) => setNewCakeRecipe(e.target.value)}
-                  />
+                <label className="field">
+                  <span className="label">Einheit</span>
+                  <input value={newCakeUnit} onChange={(e) => setNewCakeUnit(e.target.value)} />
                 </label>
-              </p>
-              <button className="ghost" onClick={addCakeItem}>+ Kuchen anlegen</button>
+              </div>
+              <label className="field">
+                <span className="label">Zutaten</span>
+                <textarea rows={2} value={newCakeIngredients} onChange={(e) => setNewCakeIngredients(e.target.value)} />
+              </label>
+              <label className="field">
+                <span className="label">Backanleitung</span>
+                <textarea rows={3} value={newCakeRecipe} onChange={(e) => setNewCakeRecipe(e.target.value)} />
+              </label>
+              <button className="btn quiet" onClick={addCakeItem} disabled={!newCakeName.trim()}>
+                Kuchen anlegen
+              </button>
             </div>
           </SettingsSection>
 
           <SettingsSection
-            title={`Verfügbarkeits-Stichtag für ${monthLabel(nextMonth)}`}
-            subtitle={`${submissions.length}/${nonAdminEmployees.length} eingereicht${deadline ? ` · Stichtag ${new Date(deadline).toLocaleDateString("de-DE")}` : ""}`}
+            title={`Verfügbarkeit für ${monthLabel(nextMonth)}`}
+            subtitle={`${submissions.length} von ${nonAdminEmployees.length} eingereicht${deadline ? `, Stichtag ${fmtDayShort(deadline)}` : ""}`}
           >
-            <p className="hint" style={{ marginTop: 0 }}>
-              Gilt nur für Mitarbeiter — Admins müssen keine Verfügbarkeit abgeben und tauchen hier nicht auf.
-            </p>
-            <p>
-              <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} />{" "}
-              <button className="ghost" onClick={saveDeadline}>Stichtag speichern</button>
-            </p>
+            <span className="label">Stichtag</span>
+            <div className="actions" style={{ flexWrap: "nowrap" }}>
+              <input className="grow" type="date" aria-label="Stichtag" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+              <button className="btn quiet" onClick={saveDeadline} disabled={!deadline}>
+                Speichern
+              </button>
+            </div>
+            <div className="list" style={{ margin: "12px 0" }}>
+              {nonAdminEmployees.map((emp) => {
+                const sub = submissions.find((s) => s.employee_id === emp.id);
+                return (
+                  <div className="row" key={emp.id}>
+                    <span className="grow">{emp.name}</span>
+                    {sub ? (
+                      <span className="end">{fmtDayShort(new Date(sub.submitted_at))}</span>
+                    ) : (
+                      <span className="end alert">steht aus</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             {(() => {
               const missing = nonAdminEmployees.filter((e) => !submissions.some((s) => s.employee_id === e.id));
               if (missing.length === 0) return null;
               return (
-                <p>
-                  <button className="ghost" disabled={reminderSending} onClick={sendReminder}>
-                    {reminderSending
-                      ? "Sende…"
-                      : `Erinnerung an ${missing.length} Ausstehende senden`}
-                  </button>
-                  {reminderSent && (
-                    <span className="hint" style={{ marginLeft: "0.5rem" }}>
-                      Gesendet ✅
-                    </span>
-                  )}
-                </p>
+                <button className="btn quiet" disabled={reminderSending || reminderSent} onClick={sendReminder}>
+                  {reminderSending
+                    ? "Sende…"
+                    : reminderSent
+                      ? "Erinnerung gesendet"
+                      : `${missing.length} ${missing.length === 1 ? "Person" : "Personen"} erinnern`}
+                </button>
               );
             })()}
-            <table>
-              <thead>
-                <tr>
-                  <th>Mitarbeiter</th>
-                  <th>Eingereicht?</th>
-                </tr>
-              </thead>
-              <tbody>
-                {nonAdminEmployees.map((emp) => {
-                  const sub = submissions.find((s) => s.employee_id === emp.id);
-                  return (
-                    <tr key={emp.id}>
-                      <td>{emp.name}</td>
-                      <td>
-                        {sub ? (
-                          <span className="badge published">
-                            ✓ {new Date(sub.submitted_at).toLocaleDateString("de-DE")}
-                          </span>
-                        ) : (
-                          <span className="badge draft">ausstehend</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
           </SettingsSection>
-        </>
+        </div>
       )}
     </div>
   );

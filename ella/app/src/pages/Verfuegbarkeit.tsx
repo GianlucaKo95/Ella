@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchAppSettings, notifyAdmins, supabase, type Employee } from "../lib/supabase";
 import {
-  DAY_NAMES,
   RELEVANT_DAYS,
   addMonths,
   monthLabel,
@@ -11,12 +10,10 @@ import {
   isoDayOfWeek,
   toDateStr,
   parseDateStr,
-  formatDayMonth,
   timeToMinutes,
   toMonthStr
 } from "../lib/dates";
-
-const DAYS = DAY_NAMES;
+import { fmtDayLong, fmtDayShort } from "../lib/format";
 
 // An Tagen mit Frühschicht wird zwischen "Früh/Küche"/"Früh/Service"/"Spät"/
 // "ganztags" unterschieden (Feedback: sonst kein Unterschied zwischen "kann
@@ -44,9 +41,9 @@ function choiceLabel(choice: DayChoice | null): string {
     case "no":
       return "kann nicht";
     case "frueh_kueche":
-      return "Früh/Küche";
+      return "Früh, Küche";
     case "frueh_service":
-      return "Früh/Service";
+      return "Früh, Service";
     case "spaet":
       return "Spät";
     case "full":
@@ -98,6 +95,7 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
   // UI-Zustand, damit die Checkbox schon gesetzt aussieht, bevor ein Paar in
   // der Datenbank existiert (Feedback: "als Check-Box an den Tag anfügen und
   // wenn der Haken gesetzt ist ein Feld mit dem zu verknüpfenden Tag öffnet").
+  const [openExtras, setOpenExtras] = useState<Set<string>>(new Set());
   const [pendingEitherOr, setPendingEitherOr] = useState<Set<string>>(new Set());
   // Einreichbarer Monat — kein fester "heute + 1 Monat" mehr, sondern immer
   // der Monat direkt nach dem zuletzt tatsächlich veröffentlichten (Feedback:
@@ -230,10 +228,18 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
   // Notiz) — sonst würde eine reine Notiz ohne explizite Wahl den Tag über
   // `choiceFor()`/`isDayAnswered` fälschlich als "ganztags verfügbar"
   // beantwortet erscheinen lassen.
+  // Ohne diese Meldung hielte man einen nicht gespeicherten Tag oder eine nicht
+  // eingereichte Verfügbarkeit für erledigt.
+  function reportError(error: { message: string } | null): boolean {
+    if (error) alert(`Das wurde nicht gespeichert, bitte noch einmal versuchen: ${error.message}`);
+    return !!error;
+  }
+
   async function updateDayNote(dateStr: string, note: string) {
     const existing = oneTimeByDate.get(dateStr);
     if (!existing) return;
-    await supabase.from("availability_entries").update({ note: note.trim() || null }).eq("id", existing.id);
+    const { error } = await supabase.from("availability_entries").update({ note: note.trim() || null }).eq("id", existing.id);
+    reportError(error);
     load(true);
   }
 
@@ -249,14 +255,15 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
     const patch = { available: choice !== "no", from_time: window?.from ?? null, to_time: window?.to ?? null };
     const existing = oneTimeByDate.get(dateStr);
     if (existing) {
-      await supabase.from("availability_entries").update(patch).eq("id", existing.id);
+      reportError((await supabase.from("availability_entries").update(patch).eq("id", existing.id)).error);
     } else {
-      await supabase.from("availability_entries").insert({
+      const { error } = await supabase.from("availability_entries").insert({
         employee_id: employee.id,
         kind: "one_time",
         specific_date: dateStr,
         ...patch
       });
+      reportError(error);
     }
     load(true);
   }
@@ -270,11 +277,12 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
       await supabase.from("availability_either_or_pairs").delete().eq("id", existing.id);
     }
     if (partnerDateStr) {
-      await supabase.from("availability_either_or_pairs").insert({
+      const { error } = await supabase.from("availability_either_or_pairs").insert({
         employee_id: employee.id,
         date_a: dateStr,
         date_b: partnerDateStr
       });
+      reportError(error);
     }
     load(true);
   }
@@ -296,179 +304,158 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
 
   async function submitMonth() {
     if (!targetMonth) return;
-    await supabase
+    const { error } = await supabase
       .from("availability_submissions")
       .upsert({ employee_id: employee.id, month: toMonthStr(targetMonth) }, { onConflict: "employee_id,month" });
+    if (reportError(error)) return;
     await notifyAdmins("availability_submitted", `${employee.name} hat die Verfügbarkeit für ${monthLabel(targetMonth)} eingereicht`);
     load(true);
   }
 
+  const answeredCount = relevantDates.length - missingCount;
+  const title = targetMonth ? monthLabel(targetMonth) : "Verfügbarkeit";
+  const submit = targetMonth && !submittedAt && !loading && (
+    <button className="btn full" onClick={submitMonth} disabled={!isComplete}>
+      {isComplete ? `${monthLabel(targetMonth)} einreichen` : `Noch ${missingCount} ${missingCount === 1 ? "Tag" : "Tage"} offen`}
+    </button>
+  );
+
   return (
     <div>
-      <h2>Verfügbarkeit</h2>
-
-      <div className={`card ${submittedAt || !targetMonth ? "" : isLate ? "card-attention" : ""}`}>
-        <h3>Verfügbarkeit für {targetMonth ? monthLabel(targetMonth) : "den nächsten Monat"}</h3>
-        {!loading && !targetMonth ? (
-          <p style={{ color: "var(--ink-soft)" }}>
-            Es ist noch kein Dienstplan veröffentlicht. Sobald der Admin einen Monat veröffentlicht, kannst du hier
-            die Verfügbarkeit für den Folgemonat eintragen.
+      <div className="page-head">
+        <h1>{title}</h1>
+        {loading ? (
+          <p>Lädt…</p>
+        ) : !targetMonth ? (
+          <p>
+            Sobald der erste Dienstplan veröffentlicht ist, trägst du hier ein, wann du im Monat danach arbeiten kannst.
+          </p>
+        ) : submittedAt ? (
+          <p>
+            Eingereicht am {fmtDayShort(new Date(submittedAt))} Bis der Dienstplan steht, kannst du alles noch ändern.
+            Änderungen werden sofort gespeichert.
           </p>
         ) : (
-          <>
+          <p>
+            Wann kannst du arbeiten? {answeredCount} von {relevantDates.length} Tagen ausgefüllt
             {deadline && (
-              <p style={{ margin: "0 0 8px" }}>
-                Stichtag: <strong>{new Date(deadline).toLocaleDateString("de-DE")}</strong>
-                {isLate && !submittedAt && <span style={{ color: "var(--attention)" }}> — überfällig!</span>}
-              </p>
+              <span className={isLate ? "sub alert strong" : "sub"}>
+                Stichtag {fmtDayLong(deadline)}
+                {isLate && ", überfällig"}
+              </span>
             )}
-            {submittedAt ? (
-              <p>
-                ✅ Eingereicht am {new Date(submittedAt).toLocaleDateString("de-DE")}. Du kannst deine Angaben unten
-                jederzeit noch ändern, bis der Admin den Dienstplan erstellt — jede Änderung wird sofort gespeichert.
-              </p>
-            ) : (
-              <p>
-                {isComplete
-                  ? "Für alle Tage unten ist \"kann\"/\"kann nicht\" eingetragen — bereit zum Einreichen."
-                  : `Bitte für die ${missingCount} noch offenen Tage unten "kann"/"kann nicht" auswählen, bevor du einreichst.`}
-              </p>
-            )}
-          </>
-        )}
-        {!targetMonth ? null : loading ? (
-          <p>Lädt…</p>
-        ) : (
-          <div>
-            {relevantDates.map((d) => {
-              const dateStr = toDateStr(d);
-              const entry = oneTimeByDate.get(dateStr);
-              const choice = choiceFor(entry);
-              const specialDay = specialByDate.get(dateStr);
-              const hasFrueh = fruehDays.includes(isoDayOfWeek(d)) || specialDay?.frueh_exception === true;
-              const locked = publishedDates.has(dateStr);
-              const pair = pairByDate.get(dateStr);
-              const partnerDate = pair ? (pair.date_a === dateStr ? pair.date_b : pair.date_a) : "";
-              const eitherOrChecked = !!pair || pendingEitherOr.has(dateStr);
-              return (
-                <div className="avail-row" key={dateStr}>
-                  <span className="avail-row-day">
-                    {DAYS[isoDayOfWeek(d)]}, {formatDayMonth(d)}
-                    {specialDay && (
-                      <span style={{ display: "block", color: "var(--ink-soft)", fontSize: "0.72rem" }}>
-                        {specialDay.label}
-                      </span>
-                    )}
-                  </span>
-                  {locked ? (
-                    <span className="hint" title="Dienstplan für diesen Tag bereits erstellt">
-                      🔒 {choiceLabel(choice)}
-                    </span>
-                  ) : (
-                    <div className="choice-row">
-                      {hasFrueh ? (
-                        <>
-                          <button className={choice === "no" ? "off-on" : ""} onClick={() => setDayAvailability(dateStr, "no")}>
-                            kann nicht
-                          </button>
-                          <button
-                            className={choice === "frueh_kueche" ? "on" : ""}
-                            onClick={() => setDayAvailability(dateStr, "frueh_kueche")}
-                          >
-                            Früh/Küche
-                          </button>
-                          <button
-                            className={choice === "frueh_service" ? "on" : ""}
-                            onClick={() => setDayAvailability(dateStr, "frueh_service")}
-                          >
-                            Früh/Service
-                          </button>
-                          <button className={choice === "spaet" ? "on" : ""} onClick={() => setDayAvailability(dateStr, "spaet")}>
-                            Spät
-                          </button>
-                          <button className={choice === "full" ? "on" : ""} onClick={() => setDayAvailability(dateStr, "full")}>
-                            ganztags
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button className={choice === "full" ? "on" : ""} onClick={() => setDayAvailability(dateStr, "full")}>
-                            kann
-                          </button>
-                          <button className={choice === "no" ? "off-on" : ""} onClick={() => setDayAvailability(dateStr, "no")}>
-                            kann nicht
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {!locked && (
-                    <div className="row-actions" style={{ width: "100%", flexWrap: "wrap" }}>
-                      <label className="hint" style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
-                        <input
-                          type="checkbox"
-                          checked={eitherOrChecked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setPendingEitherOr((prev) => new Set(prev).add(dateStr));
-                            } else {
-                              setPendingEitherOr((prev) => {
-                                const next = new Set(prev);
-                                next.delete(dateStr);
-                                return next;
-                              });
-                              if (pair) setEitherOrPartner(dateStr, "");
-                            }
-                          }}
-                        />
-                        Entweder/Oder-Tag
-                      </label>
-                      {eitherOrChecked && (
-                        <select value={partnerDate} onChange={(e) => setEitherOrPartner(dateStr, e.target.value)}>
-                          <option value="">Tag wählen…</option>
-                          {openDates
-                            .filter((other) => {
-                              const otherStr = toDateStr(other);
-                              if (otherStr === dateStr) return false;
-                              const otherPair = pairByDate.get(otherStr);
-                              // Tage, die schon Teil eines ANDEREN Paares sind, nicht anbieten.
-                              return !otherPair || otherPair === pair;
-                            })
-                            .map((other) => {
-                              const otherStr = toDateStr(other);
-                              return (
-                                <option key={otherStr} value={otherStr}>
-                                  {formatDayMonth(other)}
-                                </option>
-                              );
-                            })}
-                        </select>
-                      )}
-                    </div>
-                  )}
-                  {!locked && (
-                    <div className="row-actions" style={{ width: "100%" }}>
-                      <input
-                        type="text"
-                        style={{ width: "100%" }}
-                        placeholder={entry ? "Notiz (optional, z. B. Grund oder Uhrzeit)" : "Erst kann/kann nicht wählen, dann Notiz möglich"}
-                        disabled={!entry}
-                        defaultValue={entry?.note ?? ""}
-                        onBlur={(e) => e.target.value !== (entry?.note ?? "") && updateDayNote(dateStr, e.target.value)}
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {targetMonth && !submittedAt && (
-          <button onClick={submitMonth} disabled={!isComplete} style={{ marginTop: "0.8rem" }}>
-            Verfügbarkeit für {monthLabel(targetMonth)} einreichen
-          </button>
+          </p>
         )}
       </div>
+
+      {!loading && targetMonth && (
+        <div className="fold">
+          {relevantDates.map((d) => {
+            const dateStr = toDateStr(d);
+            const entry = oneTimeByDate.get(dateStr);
+            const choice = choiceFor(entry);
+            const specialDay = specialByDate.get(dateStr);
+            const hasFrueh = fruehDays.includes(isoDayOfWeek(d)) || specialDay?.frueh_exception === true;
+            const locked = publishedDates.has(dateStr);
+            const pair = pairByDate.get(dateStr);
+            const partnerDate = pair ? (pair.date_a === dateStr ? pair.date_b : pair.date_a) : "";
+            const eitherOrChecked = !!pair || pendingEitherOr.has(dateStr);
+            // Notiz und Entweder/Oder braucht kaum jemand an jedem Tag — nur
+            // zeigen, wenn aufgeklappt oder schon etwas eingetragen ist.
+            const extraOpen = openExtras.has(dateStr) || eitherOrChecked || !!entry?.note;
+            const options: DayChoice[] = hasFrueh ? ["full", "frueh_kueche", "frueh_service", "spaet", "no"] : ["full", "no"];
+            return (
+              <div className="avail" key={dateStr}>
+                <div className="avail-head">
+                  <h3>
+                    {fmtDayLong(d)}
+                    {specialDay && <span className="sub">{specialDay.label}</span>}
+                  </h3>
+                  {locked && <span className="small soft">{choiceLabel(choice)}, Plan steht</span>}
+                </div>
+                {!locked && (
+                  <>
+                    <div className="choices">
+                      {options.map((o) => (
+                        <button
+                          key={o}
+                          aria-pressed={choice === o}
+                          className={choice === o ? (o === "no" ? "no" : "on") : ""}
+                          onClick={() => setDayAvailability(dateStr, o)}
+                        >
+                          {o === "full" && !hasFrueh ? "kann" : choiceLabel(o)}
+                        </button>
+                      ))}
+                    </div>
+                    {!extraOpen && (
+                      <button
+                        className="btn text flush"
+                        onClick={() => setOpenExtras((prev) => new Set(prev).add(dateStr))}
+                      >
+                        Notiz oder Entweder/Oder
+                      </button>
+                    )}
+                    {extraOpen && (
+                      <div className="avail-extra">
+                        <input
+                          type="text"
+                          aria-label={`Notiz für ${fmtDayLong(d)}`}
+                          placeholder={entry ? "Notiz, z. B. Grund oder Uhrzeit" : "Erst oben wählen, dann Notiz"}
+                          disabled={!entry}
+                          defaultValue={entry?.note ?? ""}
+                          onBlur={(e) => e.target.value !== (entry?.note ?? "") && updateDayNote(dateStr, e.target.value)}
+                        />
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={eitherOrChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setPendingEitherOr((prev) => new Set(prev).add(dateStr));
+                              } else {
+                                setPendingEitherOr((prev) => {
+                                  const next = new Set(prev);
+                                  next.delete(dateStr);
+                                  return next;
+                                });
+                                if (pair) setEitherOrPartner(dateStr, "");
+                              }
+                            }}
+                          />
+                          Entweder dieser oder ein anderer Tag
+                        </label>
+                        {eitherOrChecked && (
+                          <select
+                            aria-label="Anderer Tag"
+                            value={partnerDate}
+                            onChange={(e) => setEitherOrPartner(dateStr, e.target.value)}
+                          >
+                            <option value="">Anderen Tag wählen</option>
+                            {openDates
+                              .filter((other) => {
+                                const otherStr = toDateStr(other);
+                                if (otherStr === dateStr) return false;
+                                const otherPair = pairByDate.get(otherStr);
+                                // Tage, die schon Teil eines ANDEREN Paares sind, nicht anbieten.
+                                return !otherPair || otherPair === pair;
+                              })
+                              .map((other) => (
+                                <option key={toDateStr(other)} value={toDateStr(other)}>
+                                  {fmtDayLong(other)}
+                                </option>
+                              ))}
+                          </select>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {submit && <div style={{ marginTop: 20 }}>{submit}</div>}
     </div>
   );
 }

@@ -1,59 +1,47 @@
-import { NavLink } from "react-router-dom";
+import type { ReactNode } from "react";
+import { NavLink, useLocation } from "react-router-dom";
 import type { Employee } from "../lib/supabase";
-import { IconHome, IconCalendar, IconUser, IconSliders, IconUsers, IconCake, IconCheck, IconClock } from "./icons";
+import { IconHome, IconCalendar, IconUser, IconSliders, IconUsers, IconCake, IconCheck, IconClock, IconMore } from "./icons";
 
-// Profil steht bewusst ganz rechts (letzter Tab) — alle übrigen, häufiger
+const MORE_PATHS = ["/mehr", "/stunden", "/backen", "/profil", "/admin/stundenzettel"];
+
+// Höchstens fünf Tabs, sonst werden Beschriftung und Tippfläche zu klein: mit
+// "Backen" entfällt der Profil-Tab, das Profil öffnet dann (wie überall) das
+// Bild oben rechts. Sonst gilt: Profil steht bewusst ganz rechts (letzter Tab) — alle übrigen, häufiger
 // gebrauchten Tabs bleiben links davon in fester Reihenfolge. Verfügbarkeit
 // ist ein eigener Tab statt Teil des Profils (vorher dort unten, ging neben
 // Profilbild/Name optisch unter) und nur für Mitarbeiter sichtbar — Admins
-// müssen keine Verfügbarkeit abgeben (§9/§11).
+// müssen keine Verfügbarkeit abgeben (§9/§11). Admins haben mehr Seiten, als
+// nebeneinander passen: Backen, Stunden, Stundenzettel und Profil liegen dort
+// gesammelt unter "Mehr".
 export function NavBar({ employee }: { employee: Employee }) {
+  const { pathname } = useLocation();
+  const tab = (to: string, label: string, icon: ReactNode, active?: boolean) => (
+    <NavLink key={to} to={to} className={({ isActive }) => (active ?? isActive ? "active" : "")}>
+      {icon}
+      {label}
+    </NavLink>
+  );
   return (
-    <nav className="nav-bar">
-      <NavLink to="/home" className={({ isActive }) => (isActive ? "active" : "")}>
-        <IconHome />
-        Home
-      </NavLink>
-      <NavLink to="/kalender" className={({ isActive }) => (isActive ? "active" : "")}>
-        <IconCalendar />
-        Kalender
-      </NavLink>
-      {employee.role !== "admin" && (
-        <NavLink to="/verfuegbarkeit" className={({ isActive }) => (isActive ? "active" : "")}>
-          <IconCheck />
-          Verfügbarkeit
-        </NavLink>
-      )}
-      {employee.bake_team_id && (
-        <NavLink to="/backen" className={({ isActive }) => (isActive ? "active" : "")}>
-          <IconCake />
-          Backen
-        </NavLink>
-      )}
-      <NavLink to="/stunden" className={({ isActive }) => (isActive ? "active" : "")}>
-        <IconClock />
-        Stunden
-      </NavLink>
-      {employee.role === "admin" && (
-        <>
-          <NavLink to="/admin/planung" className={({ isActive }) => (isActive ? "active" : "")}>
-            <IconSliders />
-            Planung
-          </NavLink>
-          <NavLink to="/admin/mitarbeiter" className={({ isActive }) => (isActive ? "active" : "")}>
-            <IconUsers />
-            Team
-          </NavLink>
-          <NavLink to="/admin/stundenzettel" className={({ isActive }) => (isActive ? "active" : "")}>
-            <IconClock />
-            Stundenzettel
-          </NavLink>
-        </>
-      )}
-      <NavLink to="/profil" className={({ isActive }) => (isActive ? "active" : "")}>
-        <IconUser />
-        Profil
-      </NavLink>
+    <nav className="nav-bar" aria-label="Hauptnavigation">
+      <div>
+        {tab("/home", "Home", <IconHome />)}
+        {tab("/kalender", "Kalender", <IconCalendar />)}
+        {employee.role === "admin" ? (
+          <>
+            {tab("/admin/planung", "Planung", <IconSliders />)}
+            {tab("/admin/mitarbeiter", "Team", <IconUsers />)}
+            {tab("/mehr", "Mehr", <IconMore />, MORE_PATHS.includes(pathname))}
+          </>
+        ) : (
+          <>
+            {tab("/verfuegbarkeit", "Verfügbarkeit", <IconCheck />)}
+            {employee.bake_team_id && tab("/backen", "Backen", <IconCake />)}
+            {tab("/stunden", "Stunden", <IconClock />)}
+            {!employee.bake_team_id && tab("/profil", "Profil", <IconUser />)}
+          </>
+        )}
+      </div>
     </nav>
   );
 }

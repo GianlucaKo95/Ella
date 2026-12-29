@@ -5,15 +5,11 @@ import {
   billingPeriod,
   formatDayMonth,
   hoursBetween,
-  timeParts,
   toDateStr
 } from "../lib/dates";
-
-// Stunde/Minute getrennt als <select> statt <input type="time"> — gleiches
-// Muster wie in AdminPlanning.tsx (s. dort: 24h-Darstellung unabhängig von
-// Geräte-/Browser-Locale).
-const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, "0"));
-const MINUTE_OPTIONS = ["00", "05", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55"];
+import { fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
+import { IconChevronDown } from "../components/icons";
+import { PeriodNav, TimeSelect } from "../components/ui";
 
 type Shift = {
   id: string;
@@ -31,11 +27,6 @@ type TimesheetEntry = {
   break_minutes: number;
   note: string | null;
 };
-
-function shiftLabel(date: string, shiftType: "frueh" | "spaet") {
-  const d = new Date(date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
-  return `${d} · ${shiftType === "frueh" ? "Früh" : "Spät"}`;
-}
 
 // Netto-Arbeitszeit einer Stundenzettel-Zeile (Ende minus Anfang minus Pause).
 function entryHours(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">): number {
@@ -140,167 +131,92 @@ export function Stunden({ employee }: { employee: Employee }) {
 
   return (
     <div>
-      <h2>Stunden</h2>
-      <p style={{ fontSize: "0.85rem", color: "#666" }}>
-        Trage für deine vergangenen Schichten die tatsächlich gearbeitete Zeit ein (inkl. Pause) — der Admin nutzt
-        das für die Lohnabrechnung. Ohne Eintrag gilt vorerst die geplante Schichtzeit.
+      <div className="page-head">
+        <PeriodNav
+          title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
+          onPrev={() => setRefDate((d) => addMonths(d, -1))}
+          onNext={() => setRefDate((d) => addMonths(d, 1))}
+          onToday={() => setRefDate(new Date())}
+          todayLabel="Aktuell"
+        />
+        <p>
+          {fmtHours(totalConfirmed)} Stunden bestätigt
+          {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} noch offen`}
+        </p>
+      </div>
+      <p className="hint">
+        Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast. Ohne Eintrag zählt für die Lohnabrechnung
+        vorerst die geplante Zeit.
       </p>
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="n">{totalConfirmed % 1 === 0 ? totalConfirmed : totalConfirmed.toFixed(2)}</span>
-          <span className="l">Std. erfasst</span>
+      {shifts.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
+
+      {shifts.length > 0 && (
+        <div className="fold list">
+          {shifts.map((s) => {
+            const entry = entries[s.id];
+            const editing = openForShift === s.id;
+            return (
+              <div key={s.id}>
+                <button className="row" aria-expanded={editing} onClick={() => (editing ? setOpenForShift(null) : startEditing(s))}>
+                  <span className="grow">
+                    {fmtDayShort(s.date)} {typeLabel(s.shift_type)}
+                    <span className="sub">
+                      {entry
+                        ? `${fmtRange(entry.actual_start, entry.actual_end)}${entry.break_minutes > 0 ? `, ${entry.break_minutes} Min. Pause` : ""}`
+                        : `geplant ${fmtRange(s.start_time, s.end_time)}`}
+                    </span>
+                    {entry?.note && <span className="sub">{entry.note}</span>}
+                  </span>
+                  {entry ? (
+                    <span className="end">{fmtHours(entryHours(entry))} Std.</span>
+                  ) : (
+                    <span className="end strong alert">Bestätigen</span>
+                  )}
+                  <IconChevronDown />
+                </button>
+                {editing && (
+                  <div className="row-detail">
+                    <div className="time-range">
+                      <TimeSelect label="Von" value={draft.start} onChange={(v) => setDraft((d) => ({ ...d, start: v }))} />
+                      <TimeSelect label="Bis" value={draft.end} onChange={(v) => setDraft((d) => ({ ...d, end: v }))} />
+                    </div>
+                    <label className="field">
+                      <span className="label">Pause in Minuten</span>
+                      <input
+                        className="w-num"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step={5}
+                        value={draft.breakMinutes}
+                        onChange={(e) => setDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="label">Notiz (optional)</span>
+                      <input
+                        type="text"
+                        value={draft.note}
+                        onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))}
+                        placeholder="z. B. Kasse abgerechnet"
+                      />
+                    </label>
+                    <div className="actions">
+                      <button className="btn" onClick={() => saveEntry(s)} disabled={saving}>
+                        {saving ? "Speichert…" : "Speichern"}
+                      </button>
+                      <button className="btn text" onClick={() => setOpenForShift(null)}>
+                        Abbrechen
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-        <div className="stat">
-          <span className="n">{openCount}</span>
-          <span className="l">Noch offen</span>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="cal-header">
-          <button className="ghost" onClick={() => setRefDate((d) => addMonths(d, -1))}>
-            ‹
-          </button>
-          <h3>
-            {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
-          </h3>
-          <div className="nav-btns">
-            <button className="ghost" onClick={() => setRefDate(new Date())}>
-              Aktuell
-            </button>
-            <button className="ghost" onClick={() => setRefDate((d) => addMonths(d, 1))}>
-              ›
-            </button>
-          </div>
-        </div>
-
-        {shifts.length === 0 && (
-          <p style={{ color: "var(--ink-soft)" }}>Keine vergangenen Schichten in diesem Zeitraum.</p>
-        )}
-
-        <table className="stack">
-          <thead>
-            <tr>
-              <th>Schicht</th>
-              <th>Geplant</th>
-              <th>Erfasst</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {shifts.map((s) => {
-              const entry = entries[s.id];
-              const editing = openForShift === s.id;
-              return (
-                <tr key={s.id}>
-                  <td data-label="Schicht">{shiftLabel(s.date, s.shift_type)}</td>
-                  <td data-label="Geplant">
-                    {timeParts(s.start_time)[0]}:{timeParts(s.start_time)[1]}–{timeParts(s.end_time)[0]}:
-                    {timeParts(s.end_time)[1]}
-                  </td>
-                  <td data-label="Erfasst">
-                    {entry ? (
-                      <>
-                        {timeParts(entry.actual_start)[0]}:{timeParts(entry.actual_start)[1]}–
-                        {timeParts(entry.actual_end)[0]}:{timeParts(entry.actual_end)[1]}
-                        {entry.break_minutes > 0 && ` (−${entry.break_minutes} Min. Pause)`}
-                        {" · "}
-                        {entryHours(entry).toFixed(2)} Std.
-                      </>
-                    ) : (
-                      <span style={{ color: "var(--ink-soft)" }}>noch nicht erfasst</span>
-                    )}
-                  </td>
-                  <td data-label="">
-                    <button className="ghost" style={{ padding: "0.3rem 0.55rem" }} onClick={() => startEditing(s)}>
-                      {entry ? "Bearbeiten" : "Erfassen"}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-
-        {openForShift && (
-          <div className="card-attention" style={{ marginTop: "0.8rem" }}>
-            <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>
-              {(() => {
-                const s = shifts.find((x) => x.id === openForShift);
-                return s ? shiftLabel(s.date, s.shift_type) : "";
-              })()}
-            </p>
-            <div className="row-actions" style={{ flexWrap: "wrap", marginBottom: "0.5rem" }}>
-              <select value={draft.start.slice(0, 2)} onChange={(e) => setDraft((d) => ({ ...d, start: `${e.target.value}:${d.start.slice(3, 5)}` }))}>
-                {HOUR_OPTIONS.map((h) => (
-                  <option key={h} value={h}>
-                    {h}
-                  </option>
-                ))}
-              </select>
-              <span>:</span>
-              <select value={draft.start.slice(3, 5)} onChange={(e) => setDraft((d) => ({ ...d, start: `${d.start.slice(0, 2)}:${e.target.value}` }))}>
-                {MINUTE_OPTIONS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <span>–</span>
-              <select value={draft.end.slice(0, 2)} onChange={(e) => setDraft((d) => ({ ...d, end: `${e.target.value}:${d.end.slice(3, 5)}` }))}>
-                {HOUR_OPTIONS.map((h) => (
-                  <option key={h} value={h}>
-                    {h}
-                  </option>
-                ))}
-              </select>
-              <span>:</span>
-              <select value={draft.end.slice(3, 5)} onChange={(e) => setDraft((d) => ({ ...d, end: `${d.end.slice(0, 2)}:${e.target.value}` }))}>
-                {MINUTE_OPTIONS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <label className="label-caps" style={{ display: "block", marginBottom: "0.3rem" }}>
-              Pause (Minuten)
-            </label>
-            <input
-              type="number"
-              min={0}
-              step={5}
-              value={draft.breakMinutes}
-              onChange={(e) => setDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
-              style={{ marginBottom: "0.5rem", maxWidth: "6rem" }}
-            />
-            <label className="label-caps" style={{ display: "block", marginBottom: "0.3rem" }}>
-              Notiz (optional)
-            </label>
-            <input
-              value={draft.note}
-              onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))}
-              placeholder="z.B. später gekommen, Kasse abgerechnet …"
-              style={{ marginBottom: "0.6rem", width: "100%" }}
-            />
-            <div className="row-actions">
-              <button
-                onClick={() => {
-                  const s = shifts.find((x) => x.id === openForShift);
-                  if (s) saveEntry(s);
-                }}
-                disabled={saving}
-              >
-                {saving ? "Speichert…" : "Speichern"}
-              </button>
-              <button className="ghost" onClick={() => setOpenForShift(null)}>
-                Abbrechen
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }

@@ -93,6 +93,5 @@ npm run dev
 
 ## Offene Punkte (siehe docs/ARCHITECTURE.md)
 
-- PWA-Icons (`icon-192.png`, `icon-512.png`) in `ella/app/public/` ergänzen.
 - Benachrichtigungen bei Veröffentlichung (HA-Notify / Web-Push) sind als TODO markiert —
   aktuell wird beim Veröffentlichen nur der Status auf `published` gesetzt, ohne Push.

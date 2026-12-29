@@ -4,6 +4,7 @@ import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
 import { usePwaInstall } from "../lib/pwaInstall";
 import { Avatar } from "../components/Avatar";
+import { IconLogout } from "../components/icons";
 
 export function Profil({ employee, onEmployeeChanged }: { employee: Employee; onEmployeeChanged?: () => void }) {
   const push = usePushToggle(employee.id);
@@ -55,11 +56,13 @@ export function Profil({ employee, onEmployeeChanged }: { employee: Employee; on
 
   return (
     <div>
-      <h2>Profil</h2>
+      <div className="page-head">
+        <h1>Profil</h1>
+        <p>{employee.role === "admin" ? "Admin" : "Mitarbeiter"}</p>
+      </div>
 
       <div className="card">
-        <h3>Profilbild</h3>
-        <div className="row-actions" style={{ alignItems: "center" }}>
+        <div className="actions" style={{ marginBottom: 16 }}>
           <Avatar name={employee.name} avatarUrl={employee.avatar_url} size={64} />
           <input
             ref={avatarInputRef}
@@ -72,82 +75,81 @@ export function Profil({ employee, onEmployeeChanged }: { employee: Employee; on
               if (file) handleAvatarFile(file);
             }}
           />
-          <button className="ghost" onClick={() => avatarInputRef.current?.click()} disabled={avatarUploading}>
+          <button className="btn quiet" onClick={() => avatarInputRef.current?.click()} disabled={avatarUploading}>
             {avatarUploading ? "Lädt hoch…" : "Foto ändern"}
           </button>
           {employee.avatar_url && (
-            <button className="ghost" onClick={handleAvatarRemove} disabled={avatarUploading}>
+            <button className="btn text" onClick={handleAvatarRemove} disabled={avatarUploading}>
               Entfernen
             </button>
           )}
         </div>
-        {avatarError && <p style={{ color: "var(--attention)", margin: "0.5rem 0 0", fontSize: "0.8rem" }}>{avatarError}</p>}
-      </div>
-
-      <div className="card">
-        <h3>Name</h3>
-        <div className="row-actions">
+        {avatarError && <p className="alert">{avatarError}</p>}
+        <label className="label" htmlFor="profil-name">
+          Name
+        </label>
+        <div className="actions" style={{ flexWrap: "nowrap" }}>
           <input
-            style={{ flex: 1 }}
+            id="profil-name"
+            className="grow"
             value={name}
             onChange={(e) => {
               setName(e.target.value);
               setNameSaved(false);
             }}
           />
-          <button onClick={saveName} disabled={savingName || !name.trim() || name.trim() === employee.name}>
+          <button className="btn" onClick={saveName} disabled={savingName || !name.trim() || name.trim() === employee.name}>
             Speichern
           </button>
         </div>
-        {nameSaved && <p style={{ color: "var(--mint)", margin: "0.5rem 0 0", fontSize: "0.8rem" }}>Gespeichert ✅</p>}
+        {nameSaved && <p className="hint">Gespeichert</p>}
       </div>
 
-      <div className="card">
-        <h3>Benachrichtigungen</h3>
-        <p className="hint" style={{ marginTop: 0 }}>
-          Aktiviert für dieses Gerät/diesen Browser eine echte Push-Benachrichtigung (auch außerhalb der App), z. B.
-          wenn der Dienstplan veröffentlicht wurde oder eine neue Ankündigung da ist.
+      <section className="section">
+        <h2>Benachrichtigungen</h2>
+        <p className="hint">
+          Meldet sich auf diesem Gerät, wenn der Dienstplan veröffentlicht wurde oder es eine neue Ankündigung gibt, auch
+          bei geschlossener App.
         </p>
         <PushToggleButton state={push.state} busy={push.busy} error={push.error} onToggle={push.toggle} />
-      </div>
+      </section>
 
       {pwaInstall.status !== "unsupported" && (
-        <div className="card">
-          <h3>App installieren</h3>
-          {pwaInstall.status === "installed" && (
-            <p className="hint" style={{ marginTop: 0 }}>
-              ✅ Bereits als App installiert.
-            </p>
-          )}
+        <section className="section">
+          <h2>App installieren</h2>
+          {pwaInstall.status === "installed" && <p className="hint">Ella ist auf diesem Gerät bereits installiert.</p>}
           {pwaInstall.status === "prompt" && (
             <>
-              <p className="hint" style={{ marginTop: 0 }}>
-                Installiert Ella als eigene App auf diesem Gerät — eigenes Icon auf dem Home-Bildschirm, kein
-                Browser-Rahmen mehr.
-              </p>
-              <button onClick={pwaInstall.install}>App installieren</button>
+              <p className="hint">Legt Ella mit eigenem Symbol auf den Home-Bildschirm, ohne Browser-Rahmen.</p>
+              <button className="btn quiet" onClick={pwaInstall.install}>
+                App installieren
+              </button>
             </>
           )}
           {pwaInstall.status === "ios" && (
             <>
-              <p className="hint" style={{ marginTop: 0 }}>
-                iOS erlaubt die Installation nur über das Teilen-Menü von Safari, nicht per Knopfdruck aus der App
-                heraus.
-              </p>
-              <button className="ghost" onClick={() => setShowIosHint((v) => !v)}>
+              <p className="hint">Auf dem iPhone geht das nur über das Teilen-Menü von Safari.</p>
+              <button className="btn quiet" onClick={() => setShowIosHint((v) => !v)}>
                 {showIosHint ? "Anleitung ausblenden" : "Anleitung anzeigen"}
               </button>
               {showIosHint && (
-                <ol style={{ margin: "0.6rem 0 0", paddingLeft: "1.2rem", fontSize: "0.85rem" }}>
-                  <li>Unten in Safari auf das Teilen-Symbol ⬆️ tippen.</li>
-                  <li>"Zum Home-Bildschirm" auswählen.</li>
-                  <li>Mit "Hinzufügen" bestätigen.</li>
+                <ol style={{ margin: "12px 0 0", paddingLeft: 20 }}>
+                  <li>Unten in Safari auf das Teilen-Symbol tippen (Quadrat mit Pfeil nach oben)</li>
+                  <li>„Zum Home-Bildschirm“ auswählen</li>
+                  <li>Mit „Hinzufügen“ bestätigen</li>
                 </ol>
               )}
             </>
           )}
-        </div>
+        </section>
       )}
+
+      <section className="section">
+        <button className="btn text flush" onClick={() => supabase.auth.signOut()}>
+          <IconLogout />
+          Abmelden
+        </button>
+      </section>
     </div>
   );
 }

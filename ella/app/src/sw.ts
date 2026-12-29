@@ -49,8 +49,8 @@ self.addEventListener("push", (event: PushEvent) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body: data.body || "",
-      icon: "./icon-192.png",
-      badge: "./icon-192.png",
+      icon: "./app-icon-192.png",
+      badge: "./badge-96.png",
       data: { url: data.url || "./home" }
     })
   );

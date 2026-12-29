@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { supabase, type Employee } from "../lib/supabase";
-import { DAY_NAMES, isoDayOfWeek, parseDateStr, toDateStr, formatDayMonth } from "../lib/dates";
+import { toDateStr } from "../lib/dates";
+import { fmtDayLong } from "../lib/format";
+import { IconChevronDown } from "../components/icons";
 
 type BakeEntry = {
   id: string;
@@ -80,8 +82,8 @@ export function Backen({ employee }: { employee: Employee }) {
   if (!employee.bake_team_id) {
     return (
       <div>
-        <h2>Backen</h2>
-        <p style={{ color: "var(--ink-soft)" }}>Du bist aktuell keiner Back-Truppe zugeordnet.</p>
+        <h1>Backen</h1>
+        <p className="empty">Du bist aktuell keiner Back-Truppe zugeordnet</p>
       </div>
     );
   }
@@ -96,51 +98,49 @@ export function Backen({ employee }: { employee: Employee }) {
       .filter((i) => i.cake_item_id === entry.cake_item_id)
       .sort((a, b) => a.sort_order - b.sort_order);
     const teamName = entry.bake_team_id ? teamById.get(entry.bake_team_id)?.name ?? "?" : "Keine Truppe";
+    const mine = entry.bake_team_id === employee.bake_team_id;
     return (
-      <div className="card" key={entry.id}>
-        <p style={{ margin: "0 0 0.3rem", fontSize: "0.75rem", color: "var(--ink-soft)" }}>
-          {teamName}
-          {entry.bake_team_id === employee.bake_team_id ? " · meine Truppe" : ""}
-        </p>
-        <button
-          type="button"
-          className="ghost"
-          style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-          onClick={() => setExpandedId(expanded ? null : entry.id)}
-        >
-          <span>
-            {cake?.name ?? "—"}
-            {entry.note ? ` (${entry.note})` : ""} · {entry.quantity} {cake?.default_unit ?? ""}
+      <div key={entry.id}>
+        <button type="button" className="row" aria-expanded={expanded} onClick={() => setExpandedId(expanded ? null : entry.id)}>
+          <span className="grow">
+            <span className={mine ? "strong" : ""}>{cake?.name ?? "–"}</span>
+            {entry.note && <span className="sub">{entry.note}</span>}
+            <span className="sub">{mine ? `${teamName}, deine Truppe` : teamName}</span>
           </span>
-          <span style={{ color: "var(--ink-soft)" }}>{expanded ? "▲" : "▼"}</span>
+          <span className="end">
+            {entry.quantity} {cake?.default_unit ?? ""}
+          </span>
+          <IconChevronDown />
         </button>
         {expanded && cake && (
-          <div style={{ marginTop: "0.6rem" }}>
-            <p className="label-caps" style={{ marginBottom: "0.3rem" }}>
-              Zutaten
-            </p>
+          <div className="row-detail">
+            <h3>Zutaten</h3>
             {structuredIngredients.length > 0 ? (
-              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+              <ul className="plain list">
                 {structuredIngredients.map((i) => (
-                  <li key={i.id} style={{ padding: "0.2rem 0", fontSize: "0.85rem" }}>
-                    {i.quantity != null && `${i.quantity} `}
-                    {i.unit && `${i.unit} `}
-                    {i.ingredient}
-                    {i.note && <span style={{ color: "var(--ink-soft)" }}> — {i.note}</span>}
+                  <li key={i.id} className="row" style={{ minHeight: 40 }}>
+                    <span className="soft" style={{ width: 88, flex: "none" }}>
+                      {i.quantity != null && `${i.quantity.toLocaleString("de-DE")} `}
+                      {i.unit}
+                    </span>
+                    <span className="grow">
+                      {i.ingredient}
+                      {i.note && <span className="soft">, {i.note}</span>}
+                    </span>
                   </li>
                 ))}
               </ul>
             ) : cake.ingredients ? (
-              <p style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: "0.85rem" }}>{cake.ingredients}</p>
+              <p className="pre">{cake.ingredients}</p>
             ) : (
-              <p style={{ color: "var(--ink-soft)", margin: 0, fontSize: "0.85rem" }}>Keine Zutaten hinterlegt.</p>
+              <p className="empty">Keine Zutaten hinterlegt</p>
             )}
             {cake.recipe_note && (
               <>
-                <p className="label-caps" style={{ margin: "0.6rem 0 0.3rem" }}>
-                  Backanleitung
+                <h3 style={{ margin: "12px 0 4px" }}>Backanleitung</h3>
+                <p className="pre" style={{ margin: 0 }}>
+                  {cake.recipe_note}
                 </p>
-                <p style={{ whiteSpace: "pre-wrap", margin: 0, fontSize: "0.85rem" }}>{cake.recipe_note}</p>
               </>
             )}
           </div>
@@ -158,39 +158,30 @@ export function Backen({ employee }: { employee: Employee }) {
 
   return (
     <div>
-      <h2>Backen</h2>
+      <h1>Backen</h1>
       {loading ? (
-        <p>Lädt…</p>
+        <p className="soft">Lädt…</p>
       ) : entries.length === 0 ? (
-        <p style={{ color: "var(--ink-soft)" }}>Aktuell sind keine Backtermine veröffentlicht.</p>
+        <p className="empty">Aktuell sind keine Backtermine veröffentlicht</p>
       ) : (
         dates.map((date) => {
           const dayEntries = entries.filter((e) => e.date === date);
-          const kuchenEntries = dayEntries.filter((e) => e.category === "kuchen");
-          const bodenEntries = dayEntries.filter((e) => e.category === "boden");
-          const d = parseDateStr(date);
+          const groups = [
+            { label: "Kuchen und Torten", items: dayEntries.filter((e) => e.category === "kuchen") },
+            { label: "Böden", items: dayEntries.filter((e) => e.category === "boden") }
+          ].filter((g) => g.items.length > 0);
           return (
-            <div key={date} style={{ marginBottom: "1.2rem" }}>
-              <h3 style={{ marginBottom: "0.5rem" }}>
-                {DAY_NAMES[isoDayOfWeek(d)]}, {formatDayMonth(d)}
-              </h3>
-              {kuchenEntries.length > 0 && (
-                <div style={{ marginBottom: bodenEntries.length > 0 ? "0.8rem" : 0 }}>
-                  <p className="label-caps" style={{ marginBottom: "0.5rem" }}>
-                    Kuchen &amp; Torten
-                  </p>
-                  {kuchenEntries.map(renderEntry)}
-                </div>
-              )}
-              {bodenEntries.length > 0 && (
-                <div>
-                  <p className="label-caps" style={{ marginBottom: "0.5rem" }}>
-                    Böden
-                  </p>
-                  {bodenEntries.map(renderEntry)}
-                </div>
-              )}
-            </div>
+            <section className="section" key={date} style={{ marginTop: 20 }}>
+              <h2 style={{ marginBottom: 8 }}>{fmtDayLong(date)}</h2>
+              <div className="stack-list">
+                {groups.map((g) => (
+                  <div className="card" key={g.label} style={{ paddingTop: 12, paddingBottom: 4 }}>
+                    <span className="label">{g.label}</span>
+                    <div className="list">{g.items.map(renderEntry)}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
           );
         })
       )}

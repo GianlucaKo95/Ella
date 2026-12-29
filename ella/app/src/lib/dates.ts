@@ -178,6 +178,9 @@ export function weekDaysMatching(weekStart: Date, allowedDays: number[]): Date[]
   return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).filter((d) => allowedDays.includes(isoDayOfWeek(d)));
 }
 
+// "28.12.–03.01.2027" — formatDayMonth() liefert den Punkt hinter dem Monat
+// bereits mit, das Jahr gehört zum Ende der Woche (Jahreswechsel).
 export function weekLabel(weekStart: Date): string {
-  return `${formatDayMonth(weekStart)}.–${formatDayMonth(addDays(weekStart, 6))}.${weekStart.getFullYear()}`;
+  const end = addDays(weekStart, 6);
+  return `${formatDayMonth(weekStart)}–${formatDayMonth(end)}${end.getFullYear()}`;
 }

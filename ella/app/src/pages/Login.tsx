@@ -11,6 +11,7 @@ export function Login() {
   const [names, setNames] = useState<LoginName[]>([]);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,53 +50,47 @@ export function Login() {
   }
 
   return (
-    <div className="app-shell" style={{ paddingBottom: "2rem" }}>
-      <div className="brand-header" style={{ justifyContent: "center", border: "none" }}>
-        <img
-          className="avatar"
-          style={{ width: 56, height: 56 }}
-          src="./logo.png"
-          alt="Frau Ella Kaufladen &amp; Café"
-        />
-      </div>
-      <h1 style={{ textAlign: "center", letterSpacing: "0.08em" }}>ELLA</h1>
-      <p style={{ textAlign: "center", color: "var(--ink-soft)", marginTop: "-0.5rem" }}>
-        Schicht- &amp; Backplanung
-      </p>
+    <div className="app-shell" style={{ maxWidth: 400, paddingTop: "8vh" }}>
+      <img className="login-logo" src="/logo.png" alt="Frau Ella Kaufladen &amp; Café" />
+      <h1 style={{ textAlign: "center", marginBottom: 20 }}>Dienst- und Backplan</h1>
       <div className="card">
-        <form onSubmit={handleSubmit}>
-          <p>
-            <label className="label-caps">
-              Name
-              <br />
+        <div>
+          <form onSubmit={handleSubmit}>
+            <label className="field">
+              <span className="label">Name</span>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
                 autoFocus
-                style={{ width: "100%", marginTop: 6 }}
+                autoComplete="username"
               />
             </label>
-          </p>
-          <p>
-            <label className="label-caps">
-              Passwort
-              <br />
+            <label className="field">
+              <span className="label">Passwort</span>
               <input
-                type="password"
+                type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                style={{ width: "100%", marginTop: 6 }}
+                autoComplete="current-password"
               />
             </label>
-          </p>
-          {error && <p style={{ color: "var(--attention)" }}>{error}</p>}
-          <button type="submit" disabled={loading} style={{ width: "100%" }}>
-            {loading ? "Anmelden…" : "Anmelden →"}
-          </button>
-        </form>
+            <label className="check" style={{ margin: "-8px 0 12px" }}>
+              <input type="checkbox" checked={showPassword} onChange={(e) => setShowPassword(e.target.checked)} />
+              Passwort anzeigen
+            </label>
+            {error && (
+              <p className="alert" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="btn full" type="submit" disabled={loading}>
+              {loading ? "Anmelden…" : "Anmelden"}
+            </button>
+          </form>
+        </div>
       </div>
     </div>
   );

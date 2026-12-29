@@ -16,6 +16,11 @@ import {
   toDateStr
 } from "../lib/dates";
 
+import { fmtDayLong, fmtDayShort, fmtHours, fmtRange, shiftLabel, typeLabel } from "../lib/format";
+import { IconCalendar } from "../components/icons";
+import { SwapPicker } from "../components/SwapPicker";
+import { PeriodNav } from "../components/ui";
+
 type Shift = {
   id: string;
   date: string;
@@ -91,11 +96,6 @@ export function Kalender({ employee }: { employee: Employee }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function shiftLabel(date: string, shiftType: "frueh" | "spaet") {
-    const d = new Date(date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
-    return `${d} · ${shiftType === "frueh" ? "Früh" : "Spät"}`;
-  }
-
   async function claimShift(shift: Shift) {
     setClaimSubmitting(shift.id);
     const { error } = await supabase.from("shift_claims").insert({ shift_id: shift.id, employee_id: employee.id });
@@ -103,7 +103,7 @@ export function Kalender({ employee }: { employee: Employee }) {
       setMyPendingClaims((prev) => new Set(prev).add(shift.id));
       await notifyAdmins(
         "shift_claim_submitted",
-        `${employee.name} kann die offene Schicht übernehmen (${shiftLabel(shift.date, shift.shift_type)})`
+        `${employee.name} kann die offene Schicht übernehmen (${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)})`
       );
     } else {
       alert(`Konnte nicht gemeldet werden: ${error.message}`);
@@ -140,6 +140,8 @@ export function Kalender({ employee }: { employee: Employee }) {
       setSwapRequestedShifts((prev) => new Set(prev).add(shiftId));
       setSwapPickerFor(null);
       setSwapTarget("");
+    } else {
+      alert(`Die Schicht konnte nicht angeboten werden: ${error.message}`);
     }
   }
 
@@ -210,214 +212,152 @@ export function Kalender({ employee }: { employee: Employee }) {
   const selectedShifts = selectedDate ? shiftsByDate.get(selectedDate) ?? [] : [];
   const selectedDateClosed = selectedDate ? !serviceDays.includes(isoDayOfWeek(new Date(selectedDate))) : false;
 
+  // Die sechste Woche nur zeigen, wenn sie noch zum Monat gehört.
+  const visibleDays = grid[35].getMonth() === monthStart.getMonth() ? grid : grid.slice(0, 35);
+
   return (
     <div>
-      <h2>Kalender</h2>
-
-      <div className="stat-row">
-        <div className="stat">
-          <span className="n">{projectedHours % 1 === 0 ? projectedHours : projectedHours.toFixed(1)}</span>
-          <span className="l">Std. voraussichtlich</span>
-        </div>
-        <div className="stat">
-          <span className="n">{ownShiftCount}</span>
-          <span className="l">Eigene Schichten</span>
-        </div>
-      </div>
-      <p style={{ margin: "-0.6rem 0 1rem", fontSize: "0.72rem", color: "var(--ink-soft)" }}>
-        Abrechnungszeitraum: {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
+      <PeriodNav
+        title={monthLabel(monthStart)}
+        onPrev={() => setMonthStart((m) => addMonths(m, -1))}
+        onNext={() => setMonthStart((m) => addMonths(m, 1))}
+        onToday={() => setMonthStart(monthStartOf(new Date()))}
+      />
+      <p className="soft" style={{ margin: 0 }}>
+        {ownShiftCount} {ownShiftCount === 1 ? "Schicht" : "Schichten"}, voraussichtlich {fmtHours(projectedHours)} Stunden
+        <span className="sub">
+          Abrechnungszeitraum {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
+        </span>
       </p>
 
-      <div className="card">
-        <div className="cal-header">
-          <button className="ghost" onClick={() => setMonthStart((m) => addMonths(m, -1))}>
-            ‹
-          </button>
-          <h3>{monthLabel(monthStart)}</h3>
-          <div className="nav-btns">
-            <button className="ghost" onClick={() => setMonthStart(monthStartOf(new Date()))}>
-              Heute
+      <div className="cal">
+        {DAY_NAMES.map((d) => (
+          <span className="cal-wd" key={d}>
+            {d.slice(0, 2)}
+          </span>
+        ))}
+        {visibleDays.map((d) => {
+          const dateStr = toDateStr(d);
+          const dayShifts = shiftsByDate.get(dateStr) ?? [];
+          // Alle eigenen Schichten des Tages berücksichtigen, nicht nur die
+          // erste gefundene — sonst zählte eine zweite eigene Schicht (Früh
+          // **und** Spät am selben Tag) fälschlich als Kolleg:in in
+          // otherCount/"+X" mit, statt als eigene Ganztags-Schicht erkannt
+          // zu werden (Feedback: "Wenn jemand an einem Tag in einer Früh und
+          // spät Schicht eingeplant ist, soll das System das erkennen").
+          const own = dayShifts.filter((s) => s.employee_id === employee.id);
+          const hasFrueh = own.some((s) => s.shift_type === "frueh");
+          const hasSpaet = own.some((s) => s.shift_type === "spaet");
+          const otherCount = dayShifts.length - own.length;
+          const hasBake = ownBakeDates.has(dateStr);
+          // Ein Sondertag kann auch an einem sonst geschlossenen Wochentag Schichten haben.
+          const closed = !serviceDays.includes(isoDayOfWeek(d)) && dayShifts.length === 0;
+          const kind = hasFrueh && hasSpaet ? "beide" : hasFrueh ? "frueh" : hasSpaet ? "spaet" : hasBake ? "bake" : "";
+          const what = { beide: "Beide", frueh: "Früh", spaet: "Spät", bake: "Backen", "": "" }[kind];
+          const classes = [
+            "cal-day",
+            kind || (closed ? "closed" : ""),
+            d.getMonth() !== monthStart.getMonth() ? "outside" : "",
+            dateStr === todayStr ? "today" : "",
+            dateStr === selectedDate ? "selected" : ""
+          ];
+          return (
+            <button
+              key={dateStr}
+              className={classes.filter(Boolean).join(" ")}
+              onClick={() => setSelectedDate(dateStr)}
+              aria-pressed={dateStr === selectedDate}
+              aria-label={[
+                fmtDayLong(d),
+                what === "Beide" ? "Früh und Spät" : what,
+                hasBake && kind !== "bake" ? "Backen" : "",
+                otherCount > 0 ? `${otherCount} weitere eingeteilt` : ""
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            >
+              <span className="num">{d.getDate()}</span>
+              {otherCount > 0 && <span className="count">+{otherCount}</span>}
+              {what && <span className="what">{what}</span>}
+              {hasBake && kind !== "bake" && <span className="bake-mark" />}
             </button>
-            <button className="ghost" onClick={() => setMonthStart((m) => addMonths(m, 1))}>
-              ›
-            </button>
-          </div>
-        </div>
-
-        <div className="cal-weekdays">
-          {DAY_NAMES.map((d) => (
-            <span key={d}>{d.slice(0, 2)}</span>
-          ))}
-        </div>
-
-        <div className="cal-grid">
-          {grid.map((d) => {
-            const dateStr = toDateStr(d);
-            const dayShifts = shiftsByDate.get(dateStr) ?? [];
-            // Alle eigenen Schichten des Tages berücksichtigen, nicht nur die
-            // erste gefundene — sonst zählte eine zweite eigene Schicht (Früh
-            // **und** Spät am selben Tag) fälschlich als Kolleg:in in
-            // otherCount/"+X" mit, statt als eigene Ganztags-Schicht erkannt
-            // zu werden (Feedback: "Wenn jemand an einem Tag in einer Früh und
-            // spät Schicht eingeplant ist, soll das System das erkennen").
-            const ownShiftsForDay = dayShifts.filter((s) => s.employee_id === employee.id);
-            const ownHasFrueh = ownShiftsForDay.some((s) => s.shift_type === "frueh");
-            const ownHasSpaet = ownShiftsForDay.some((s) => s.shift_type === "spaet");
-            const ownGanztags = ownHasFrueh && ownHasSpaet;
-            const otherCount = dayShifts.length - ownShiftsForDay.length;
-            const outside = d.getMonth() !== monthStart.getMonth();
-            const isToday = dateStr === todayStr;
-            const closed = !serviceDays.includes(isoDayOfWeek(d));
-            const hasBake = ownBakeDates.has(dateStr);
-            return (
-              <button
-                key={dateStr}
-                className={`cal-day ${outside ? "outside" : ""} ${isToday ? "today" : ""} ${ownShiftsForDay.length > 0 ? "own" : ""} ${closed ? "closed" : ""}`}
-                onClick={() => setSelectedDate(dateStr)}
-                style={{ border: "none" }}
-              >
-                <span className="cal-day-num">{d.getDate()}</span>
-                {!closed && (
-                  <span className="cal-day-dots">
-                    {ownGanztags ? (
-                      <span className="cal-dot own ganztags" />
-                    ) : (
-                      ownShiftsForDay[0] && <span className={`cal-dot own ${ownShiftsForDay[0].shift_type}`} />
-                    )}
-                    {hasBake && <span className="cal-dot bake" />}
-                    {otherCount > 3 ? (
-                      <span className="cal-day-more">+{otherCount}</span>
-                    ) : (
-                      Array.from({ length: otherCount }).map((_, i) => <span className="cal-dot" key={i} />)
-                    )}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="cal-legend">
-          <span>
-            <span className="cal-dot own frueh" /> Früh (eigen)
-          </span>
-          <span>
-            <span className="cal-dot own spaet" /> Spät (eigen)
-          </span>
-          <span>
-            <span className="cal-dot own ganztags" /> Ganztags (eigen)
-          </span>
-          <span>
-            <span className="cal-dot" /> Kolleg:in
-          </span>
-          <span>
-            <span className="cal-dot bake" /> Backtermin
-          </span>
-        </div>
+          );
+        })}
       </div>
+      <p className="hint" style={{ marginTop: 8 }}>
+        +3 heißt: drei weitere Schichten an diesem Tag
+        {employee.bake_team_id && ". Ein gelbes Feld steht für einen Backtermin"}
+      </p>
 
       {selectedDate && (
-        <div className="card">
-          <h3>
-            {new Date(selectedDate).toLocaleDateString("de-DE", {
-              weekday: "long",
-              day: "2-digit",
-              month: "2-digit"
-            })}
-          </h3>
+        <section className="section">
+          <h2>{fmtDayLong(selectedDate)}</h2>
           {selectedShifts.length === 0 && (
-            <p style={{ color: "var(--ink-soft)" }}>
-              {selectedDateClosed ? "Café geschlossen an diesem Tag." : "Keine Schichten an diesem Tag."}
-            </p>
+            <p className="empty">{selectedDateClosed ? "Das Café ist geschlossen" : "Keine Schichten an diesem Tag"}</p>
           )}
-          {selectedShifts.map((s) => (
-            <div key={s.id}>
-              <div className="shift-line">
-                <span className="tag">{s.shift_type === "frueh" ? "Früh" : "Spät"}</span>
-                <span>
-                  {s.employee_id === employee.id ? "Ich" : s.employee_id === null ? "Offen" : s.employees?.name ?? "—"}
-                  {s.role_tag ? ` · ${s.role_tag}` : ""}
-                </span>
-                <span className="who">
-                  {s.start_time}–{s.end_time}
-                </span>
-              </div>
-              {s.employee_id === employee.id && (
-                <>
-                  {swapRequestedShifts.has(s.id) ? (
-                    <p className="hint" style={{ margin: "0 0 0.6rem" }}>
-                      Tauschanfrage gestellt – wartet auf Antwort.
-                    </p>
-                  ) : swapPickerFor === s.id ? (
-                    <div style={{ margin: "0 0 0.6rem" }}>
-                      {swapColleaguesLoading ? (
-                        <p className="hint">Prüfe Verfügbarkeit…</p>
-                      ) : availableSwapColleagues.length === 0 ? (
-                        <p className="hint">Niemand hat für diesen Tag/diese Schicht "kann" angegeben.</p>
+          <div className="list">
+            {selectedShifts.map((s) => {
+              const mine = s.employee_id === employee.id;
+              const open = s.employee_id === null;
+              return (
+                <div key={s.id}>
+                  <div className="row" style={mine ? { borderBottomColor: "transparent" } : undefined}>
+                    <span className="grow">
+                      <span className={open ? "strong alert" : mine ? "strong" : ""}>
+                        {mine ? "Du" : open ? "Noch offen" : s.employees?.name ?? "–"}
+                      </span>
+                      <span className="sub">
+                        {shiftLabel(s.shift_type, s.role_tag)}
+                        {open && `, ${fmtRange(s.start_time, s.end_time)}`}
+                      </span>
+                    </span>
+                    {!open && <span className="end">{fmtRange(s.start_time, s.end_time)}</span>}
+                    {open &&
+                      (myPendingClaims.has(s.id) ? (
+                        <span className="end small">
+                          Gemeldet, wartet
+                          <br />
+                          auf Bestätigung
+                        </span>
                       ) : (
-                        <div className="row-actions">
-                          <select style={{ flex: 1 }} value={swapTarget} onChange={(e) => setSwapTarget(e.target.value)}>
-                            <option value="">Kolleg:in wählen…</option>
-                            {availableSwapColleagues.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            style={{ fontSize: "0.68rem", padding: "0.35rem 0.6rem" }}
-                            disabled={!swapTarget}
-                            onClick={() => offerSwap(s.id)}
-                          >
-                            Anbieten
-                          </button>
-                        </div>
-                      )}
-                      <p style={{ margin: "0.4rem 0 0" }}>
-                        <button className="ghost" style={{ fontSize: "0.68rem", padding: "0.35rem 0.6rem" }} onClick={() => setSwapPickerFor(null)}>
-                          Abbrechen
+                        <button className="btn quiet" disabled={claimSubmitting === s.id} onClick={() => claimShift(s)}>
+                          {claimSubmitting === s.id ? "Melde…" : "Übernehmen"}
                         </button>
-                      </p>
+                      ))}
+                  </div>
+                  {mine && (
+                    <div className="row-detail" style={{ paddingTop: 0 }}>
+                      {swapRequestedShifts.has(s.id) ? (
+                        <span className="small soft">Tauschanfrage gestellt, wartet auf Antwort</span>
+                      ) : swapPickerFor === s.id ? (
+                        <SwapPicker
+                          loading={swapColleaguesLoading}
+                          colleagues={availableSwapColleagues}
+                          target={swapTarget}
+                          onTarget={setSwapTarget}
+                          onOffer={() => offerSwap(s.id)}
+                          onCancel={() => setSwapPickerFor(null)}
+                        />
+                      ) : (
+                        <button className="btn quiet" onClick={() => openSwapPicker(s.id, s.date, s.start_time, s.end_time)}>
+                          Tauschen
+                        </button>
+                      )}
                     </div>
-                  ) : (
-                    <p style={{ margin: "0 0 0.6rem" }}>
-                      <button
-                        className="ghost"
-                        style={{ fontSize: "0.68rem", padding: "0.35rem 0.6rem" }}
-                        onClick={() => openSwapPicker(s.id, s.date, s.start_time, s.end_time)}
-                      >
-                        Tauschen
-                      </button>
-                    </p>
                   )}
-                </>
-              )}
-              {s.employee_id === null && (
-                <p style={{ margin: "0 0 0.6rem" }}>
-                  {myPendingClaims.has(s.id) ? (
-                    <span className="hint">Du hast dich gemeldet – wartet auf Bestätigung.</span>
-                  ) : (
-                    <button
-                      className="ghost"
-                      style={{ fontSize: "0.68rem", padding: "0.35rem 0.6rem" }}
-                      disabled={claimSubmitting === s.id}
-                      onClick={() => claimShift(s)}
-                    >
-                      {claimSubmitting === s.id ? "Melde…" : "Ich kann übernehmen"}
-                    </button>
-                  )}
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
-      <p style={{ textAlign: "center" }}>
-        <a href={icsFeedUrl(employee.id)} style={{ fontSize: "0.8rem", color: "var(--ink-soft)" }}>
-          📅 Meinen Kalender abonnieren (ICS)
+      <section className="section">
+        <a className="btn text flush" href={icsFeedUrl(employee.id)} style={{ textDecoration: "none" }}>
+          <IconCalendar />
+          Meinen Kalender abonnieren
         </a>
-      </p>
+      </section>
     </div>
   );
 }

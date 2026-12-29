@@ -3,7 +3,10 @@ import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
-  base: "./",
+  // Absolut statt "./": Ella läuft auf eigenem Port an der Wurzel. Mit
+  // relativen Pfaden suchte ein Neuladen auf /admin/… die Dateien unter
+  // /admin/assets/ und die Seite blieb leer.
+  base: "/",
   plugins: [
     react(),
     VitePWA({
@@ -24,12 +27,14 @@ export default defineConfig({
         name: "Ella",
         short_name: "Ella",
         description: "Schicht- und Backplanung für Café Ella",
-        theme_color: "#1b7e71",
-        background_color: "#f5faf9",
+        theme_color: "#2f7358",
+        background_color: "#f3f5f4",
         display: "standalone",
         icons: [
-          { src: "icon-192.png", sizes: "192x192", type: "image/png" },
-          { src: "icon-512.png", sizes: "512x512", type: "image/png" }
+          { src: "app-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "app-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          // Android schneidet Icons rund zu: eigene Fassung mit mehr Rand.
+          { src: "app-icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }
         ]
       }
     })

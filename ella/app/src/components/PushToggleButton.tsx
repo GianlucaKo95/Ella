@@ -18,13 +18,13 @@ export function PushToggleButton({
       {state === "unsupported" && <p className="hint warn">Dieser Browser unterstützt keine Push-Benachrichtigungen.</p>}
       {state === "denied" && (
         <p className="hint warn">
-          Die Erlaubnis für Benachrichtigungen wurde verweigert — bitte in den Browser-/App-Einstellungen für diese
-          Seite erlauben und danach neu laden.
+          Benachrichtigungen sind für diese Seite gesperrt. Erlaube sie in den Einstellungen von Browser oder App und
+          lade dann neu.
         </p>
       )}
       {error && <p className="hint warn">{error}</p>}
-      <button disabled={busy || state === "unsupported" || state === "denied" || state === "loading"} onClick={onToggle}>
-        {state === "subscribed" ? "Push-Benachrichtigungen deaktivieren" : "Push-Benachrichtigungen aktivieren"}
+      <button className={state === "subscribed" ? "btn quiet" : "btn"} disabled={busy || state === "unsupported" || state === "denied" || state === "loading"} onClick={onToggle}>
+        {state === "subscribed" ? "Benachrichtigungen ausschalten" : "Benachrichtigungen einschalten"}
       </button>
     </>
   );

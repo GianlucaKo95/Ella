@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchAppSettings, supabase } from "../lib/supabase";
 import { addMonths, billingPeriod, formatDayMonth, hoursBetween, toDateStr } from "../lib/dates";
 import { downloadCsv } from "../lib/csv";
+import { fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
+import { PeriodNav } from "../components/ui";
 
 type ShiftRow = {
   id: string;
@@ -131,127 +133,88 @@ export function AdminStundenzettel() {
 
   return (
     <div>
-      <h2>Stundenzettel</h2>
-      <p style={{ fontSize: "0.85rem", color: "#666" }}>
-        Übersicht der gearbeiteten Stunden je Mitarbeiter und Abrechnungszeitraum. Wo noch kein eigener
-        Stundenzettel-Eintrag vorliegt, wird die geplante Schichtzeit als Schätzung angezeigt (in der Exportdatei
-        entsprechend markiert).
-      </p>
-
-      <div className="card">
-        <div className="cal-header">
-          <button className="ghost" onClick={() => setRefDate((d) => addMonths(d, -1))}>
-            ‹
-          </button>
-          <h3>
-            {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
-          </h3>
-          <div className="nav-btns">
-            <button className="ghost" onClick={() => setRefDate(new Date())}>
-              Aktuell
-            </button>
-            <button className="ghost" onClick={() => setRefDate((d) => addMonths(d, 1))}>
-              ›
-            </button>
-          </div>
-        </div>
-
-        <div className="row-actions" style={{ flexWrap: "wrap", marginTop: "0.5rem" }}>
-          <select value={employeeFilter} onChange={(e) => setEmployeeFilter(e.target.value)}>
-            <option value="">Alle Mitarbeiter</option>
-            {employeeOptions.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
-          </select>
-          <button onClick={exportCsv} disabled={rows.length === 0}>
-            CSV exportieren
-          </button>
-        </div>
+      <div className="page-head">
+        <PeriodNav
+          title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
+          onPrev={() => setRefDate((d) => addMonths(d, -1))}
+          onNext={() => setRefDate((d) => addMonths(d, 1))}
+          onToday={() => setRefDate(new Date())}
+          todayLabel="Aktuell"
+        />
+        <p>
+          {fmtHours(grandTotal)} Stunden gesamt
+          {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} nicht bestätigt`}
+        </p>
       </div>
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="n">{grandTotal % 1 === 0 ? grandTotal : grandTotal.toFixed(2)}</span>
-          <span className="l">Std. gesamt</span>
-        </div>
-        <div className="stat">
-          <span className="n">{openCount}</span>
-          <span className="l">Noch unbestätigt</span>
-        </div>
+      <div className="actions" style={{ flexWrap: "nowrap", marginBottom: 8 }}>
+        <select className="grow" aria-label="Mitarbeiter" value={employeeFilter} onChange={(e) => setEmployeeFilter(e.target.value)}>
+          <option value="">Alle Mitarbeiter</option>
+          {employeeOptions.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name}
+            </option>
+          ))}
+        </select>
+        <button className="btn" onClick={exportCsv} disabled={rows.length === 0}>
+          CSV exportieren
+        </button>
       </div>
+      <p className="hint">Nicht bestätigte Schichten zählen mit der geplanten Zeit und sind im Export markiert.</p>
 
-      <div className="card">
-        {loading && <p style={{ color: "var(--ink-soft)" }}>Lädt…</p>}
-        {!loading && rows.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Keine Schichten in diesem Zeitraum.</p>}
-        {!loading && rows.length > 0 && (
-          <table className="stack">
-            <thead>
-              <tr>
-                <th>Datum</th>
-                <th>Mitarbeiter</th>
-                <th>Geplant</th>
-                <th>Erfasst</th>
-                <th>Stunden</th>
-                <th>Notiz</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.shift.id}>
-                  <td data-label="Datum">
-                    {new Date(r.shift.date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}
-                    {" · "}
-                    {r.shift.shift_type === "frueh" ? "Früh" : "Spät"}
-                  </td>
-                  <td data-label="Mitarbeiter">{r.shift.employees?.name ?? "—"}</td>
-                  <td data-label="Geplant">
-                    {r.shift.start_time.slice(0, 5)}–{r.shift.end_time.slice(0, 5)}
-                  </td>
-                  <td data-label="Erfasst">
-                    {r.entry ? (
-                      <>
-                        {r.entry.actual_start.slice(0, 5)}–{r.entry.actual_end.slice(0, 5)}
-                        {r.entry.break_minutes > 0 && ` (−${r.entry.break_minutes} Min.)`}
-                      </>
-                    ) : (
-                      <span style={{ color: "var(--ink-soft)" }}>nicht bestätigt</span>
-                    )}
-                  </td>
-                  <td data-label="Stunden">{r.hours.toFixed(2)}</td>
-                  <td data-label="Notiz">{r.entry?.note ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {loading && rows.length === 0 && <p className="soft">Lädt…</p>}
+      {!loading && rows.length === 0 && <p className="empty">Keine Schichten in diesem Zeitraum</p>}
 
+      {/* Summen zuerst: danach wird gesucht, die Einzelschichten sind der Beleg. */}
       {totalsByEmployee.length > 0 && (
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Summe je Mitarbeiter</h3>
-          <table className="stack">
-            <thead>
-              <tr>
-                <th>Mitarbeiter</th>
-                <th>Stunden</th>
-                <th>Bestätigt</th>
-                <th>Offen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {totalsByEmployee.map(([id, t]) => (
-                <tr key={id}>
-                  <td data-label="Mitarbeiter">{t.name}</td>
-                  <td data-label="Stunden">{t.hours.toFixed(2)}</td>
-                  <td data-label="Bestätigt">{t.confirmedCount}</td>
-                  <td data-label="Offen">{t.openCount}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <section className="section">
+          <h2>Summe je Mitarbeiter</h2>
+          <div className="list">
+            {totalsByEmployee.map(([id, t]) => (
+              <div className="row" key={id}>
+                <span className="grow">
+                  {t.name}
+                  <span className="sub">
+                    {t.confirmedCount} bestätigt{t.openCount > 0 && `, ${t.openCount} offen`}
+                  </span>
+                </span>
+                <span className="end strong" style={{ color: "var(--ink)" }}>
+                  {fmtHours(t.hours)} Std.
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {rows.length > 0 && (
+        <section className="section">
+          <h2>Schichten</h2>
+          <div className="list">
+            {rows.map((r) => (
+              <div className="row" key={r.shift.id}>
+                <span className="grow">
+                  {r.shift.employees?.name ?? "–"}
+                  <span className="sub">
+                    {fmtDayShort(r.shift.date)} {typeLabel(r.shift.shift_type)}, geplant{" "}
+                    {fmtRange(r.shift.start_time, r.shift.end_time)}
+                  </span>
+                  {r.entry && (
+                    <span className="sub">
+                      gearbeitet {fmtRange(r.entry.actual_start, r.entry.actual_end)}
+                      {r.entry.break_minutes > 0 && `, ${r.entry.break_minutes} Min. Pause`}
+                    </span>
+                  )}
+                  {r.entry?.note && <span className="sub">{r.entry.note}</span>}
+                </span>
+                <span className="end">
+                  {fmtHours(r.hours)} Std.
+                  {!r.confirmed && <span className="sub alert">nicht bestätigt</span>}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

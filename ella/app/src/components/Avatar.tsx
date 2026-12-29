@@ -5,7 +5,7 @@ export function Avatar({ name, avatarUrl, size }: { name: string; avatarUrl?: st
   }
   const initial = name.trim().charAt(0).toUpperCase() || "?";
   return (
-    <div className="avatar avatar-fallback" style={style} aria-label={name}>
+    <div className="avatar" style={style} aria-label={name}>
       {initial}
     </div>
   );

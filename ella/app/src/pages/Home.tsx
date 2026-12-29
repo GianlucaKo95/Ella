@@ -2,7 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase, notifyEmployees, notifyAdmins, uploadAnnouncementImage, type Employee } from "../lib/supabase";
 import { toDateStr, addDays, addMonths, monthLabel, monthStartOf, parseDateStr, toMonthStr } from "../lib/dates";
+import {
+  fmtDayLong,
+  fmtDayShort,
+  fmtRange,
+  joinNames,
+  roleLabel,
+  shiftLabel,
+  typeLabel
+} from "../lib/format";
 import { Avatar } from "../components/Avatar";
+import { Awning, Sheet } from "../components/ui";
+import { SwapPicker } from "../components/SwapPicker";
+import { ClaimRequest, SwapRequest } from "../components/Requests";
+import { IconChevronDown, IconImage } from "../components/icons";
 
 type ShiftRow = {
   id: string;
@@ -99,6 +112,12 @@ export function Home({ employee }: { employee: Employee }) {
   const [adminPendingSwaps, setAdminPendingSwaps] = useState<AdminPendingSwap[]>([]);
   const [adminPendingClaims, setAdminPendingClaims] = useState<AdminPendingClaim[]>([]);
 
+  // Schichtkarte oben: wer arbeitet zeitgleich mit mir. `loaded` verhindert, dass
+  // beim Öffnen kurz "Du hast frei" aufblitzt, bevor die Schichten da sind.
+  const [nextMates, setNextMates] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [openWeekShift, setOpenWeekShift] = useState<string | null>(null);
+
   const today = toDateStr(new Date());
   const weekDays = Array.from({ length: 7 }, (_, i) => toDateStr(addDays(new Date(), i)));
 
@@ -110,7 +129,8 @@ export function Home({ employee }: { employee: Employee }) {
       .eq("status", "published")
       .gte("date", weekDays[0])
       .lte("date", weekDays[6])
-      .order("date");
+      .order("date")
+      .order("start_time");
 
     const colleaguesPromise = supabase.from("employees").select("id,name").eq("active", true).neq("id", employee.id).order("name");
 
@@ -234,7 +254,9 @@ export function Home({ employee }: { employee: Employee }) {
       adminPendingClaimsPromise
     ]);
 
-    setShifts((shiftsRes.data as ShiftRow[]) || []);
+    const ownShifts = (shiftsRes.data as ShiftRow[]) || [];
+    setShifts(ownShifts);
+    setLoaded(true);
     setTodayShifts((todayShiftsRes.data as unknown as TodayShiftRow[]) || []);
     setBakes((bakesRes.data as BakeRow[]) || []);
 
@@ -265,6 +287,36 @@ export function Home({ employee }: { employee: Employee }) {
     setAdminPendingClaims((adminPendingClaimsRes.data as unknown as AdminPendingClaim[]) || []);
   }
 
+  // Nächste eigene Schicht, die noch nicht vorbei ist (heute oder in den
+  // kommenden 6 Tagen).
+  const nowTime = new Date().toTimeString().slice(0, 5);
+  const nextShift = shifts.find((s) => s.date > today || s.end_time.slice(0, 5) > nowTime) ?? null;
+
+  useEffect(() => {
+    setNextMates([]);
+    if (!nextShift) return;
+    let cancelled = false;
+    supabase
+      .from("shifts")
+      .select("start_time,end_time,employee_id,employees!employee_id(name)")
+      .eq("date", nextShift.date)
+      .eq("status", "published")
+      .lt("start_time", nextShift.end_time)
+      .gt("end_time", nextShift.start_time)
+      .order("start_time")
+      .then(({ data }) => {
+        if (cancelled) return;
+        const mates = (data as unknown as { employee_id: string | null; employees: { name: string } | null }[]) || [];
+        setNextMates([
+          ...new Set(mates.filter((m) => m.employee_id && m.employee_id !== employee.id).map((m) => m.employees?.name ?? "?"))
+        ]);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextShift?.id, employee.id]);
+
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -290,10 +342,14 @@ export function Home({ employee }: { employee: Employee }) {
 
   async function respondToSwap(swapId: string, accept: boolean) {
     const swap = incomingSwaps.find((s) => s.id === swapId);
-    await supabase
+    const { error } = await supabase
       .from("shift_swap_requests")
       .update({ status: accept ? "accepted" : "declined", responded_at: new Date().toISOString() })
       .eq("id", swapId);
+    if (error) {
+      alert(`Deine Antwort konnte nicht gespeichert werden: ${error.message}`);
+      return;
+    }
     // Erst ab "angenommen" braucht der Admin tatsächlich etwas zu tun (finale
     // Bestätigung, siehe "Schichttausch-Bestätigungen" in der Admin-Planung) —
     // eine Ablehnung braucht keine Push, die sieht nur die anbietende Person selbst.
@@ -306,19 +362,18 @@ export function Home({ employee }: { employee: Employee }) {
     load();
   }
 
-  function shiftLabel(date: string, shiftType: "frueh" | "spaet") {
-    const d = new Date(date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
-    return `${d} · ${shiftType === "frueh" ? "Früh" : "Spät"}`;
+  // Kurzform für Push-Texte an die Admins.
+  function pushLabel(date: string, shiftType: "frueh" | "spaet") {
+    return `${fmtDayShort(date)} ${typeLabel(shiftType)}`;
   }
 
   function swapLabel(s: SwapRow) {
-    if (!s.shifts) return "";
-    return shiftLabel(s.shifts.date, s.shifts.shift_type);
+    return s.shifts ? pushLabel(s.shifts.date, s.shifts.shift_type) : "";
   }
 
   const swapStatusLabel: Record<SwapRow["status"], string> = {
     pending: "offen",
-    accepted: "angenommen – wartet auf Admin",
+    accepted: "angenommen, wartet auf Admin",
     declined: "abgelehnt",
     confirmed: "bestätigt",
     cancelled: "zurückgezogen"
@@ -351,6 +406,8 @@ export function Home({ employee }: { employee: Employee }) {
       setSwapRequestedShiftIds((prev) => new Set(prev).add(shiftId));
       setWeekSwapPickerFor(null);
       setWeekSwapTarget("");
+    } else {
+      alert(`Die Schicht konnte nicht angeboten werden: ${error.message}`);
     }
   }
 
@@ -366,12 +423,14 @@ export function Home({ employee }: { employee: Employee }) {
       // zum Tag im Kalender, wo der "Ich kann übernehmen"-Button sitzt.
       await notifyAdmins(
         "shift_cancelled",
-        `${employee.name} hat eine Schicht abgesagt (${shiftLabel(date, shiftType)}): ${reason}`,
+        `${employee.name} hat eine Schicht abgesagt (${pushLabel(date, shiftType)}): ${reason}`,
         `/kalender?date=${date}`
       );
       setSickReportFor(null);
       setSickReason("");
       load();
+    } else {
+      alert(`Die Absage ist nicht angekommen, bitte noch einmal versuchen: ${error.message}`);
     }
     setSickSubmitting(false);
   }
@@ -388,7 +447,7 @@ export function Home({ employee }: { employee: Employee }) {
       setMyPendingClaims((prev) => new Set(prev).add(shift.id));
       await notifyAdmins(
         "shift_claim_submitted",
-        `${employee.name} kann die offene Schicht übernehmen (${shiftLabel(shift.date, shift.shift_type)})`
+        `${employee.name} kann die offene Schicht übernehmen (${pushLabel(shift.date, shift.shift_type)})`
       );
     } else {
       alert(`Konnte nicht gemeldet werden: ${error.message}`);
@@ -443,354 +502,327 @@ export function Home({ employee }: { employee: Employee }) {
     load();
   }
 
-  return (
-    <div>
-      <h2>Hallo {employee.name.split(" ")[0]} 👋</h2>
-
-      {needsAvailability && !dismissed && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(44,35,26,0.45)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 50,
-            padding: "1rem"
-          }}
-        >
-          <div className="card card-attention" style={{ maxWidth: 360, margin: 0 }}>
-            <h3>Verfügbarkeit für {availabilityTargetMonth ? monthLabel(availabilityTargetMonth) : "den nächsten Monat"} fehlt noch</h3>
-            <p style={{ color: "var(--ink-soft)" }}>
-              Bitte trag deine Verfügbarkeit für den kommenden Monat ein und reiche sie ein.
-            </p>
-            <div className="row-actions" style={{ marginTop: "0.5rem" }}>
-              <button onClick={() => navigate("/verfuegbarkeit")}>Jetzt eintragen</button>
-              <button className="ghost" onClick={() => setDismissed(true)}>
-                Später
-              </button>
-            </div>
+  // Aktionen zu einer eigenen Schicht: auf der Schichtkarte direkt sichtbar,
+  // in "Meine Woche" nach Antippen der Zeile.
+  function shiftActions(s: ShiftRow) {
+    if (swapRequestedShiftIds.has(s.id)) return <p className="hint">Tauschanfrage gestellt, wartet auf Antwort</p>;
+    if (weekSwapPickerFor === s.id) {
+      return (
+        <SwapPicker
+          loading={weekSwapColleaguesLoading}
+          colleagues={availableWeekSwapColleagues}
+          target={weekSwapTarget}
+          onTarget={setWeekSwapTarget}
+          onOffer={() => offerWeekSwap(s.id)}
+          onCancel={() => setWeekSwapPickerFor(null)}
+        />
+      );
+    }
+    if (sickReportFor === s.id) {
+      return (
+        <div className="form">
+          <label className="field" style={{ marginBottom: 8 }}>
+            <span className="label">Warum kannst du nicht? (Pflichtfeld)</span>
+            <textarea rows={2} placeholder="z. B. krank" value={sickReason} onChange={(e) => setSickReason(e.target.value)} />
+          </label>
+          <div className="actions">
+            <button
+              className="btn"
+              disabled={!sickReason.trim() || sickSubmitting}
+              onClick={() => reportSickness(s.id, s.date, s.shift_type)}
+            >
+              Schicht absagen
+            </button>
+            <button
+              className="btn text"
+              onClick={() => {
+                setSickReportFor(null);
+                setSickReason("");
+              }}
+            >
+              Abbrechen
+            </button>
           </div>
         </div>
+      );
+    }
+    return (
+      <>
+        <button className="btn quiet" onClick={() => openWeekSwapPicker(s.id, s.date, s.start_time, s.end_time)}>
+          Tauschen
+        </button>
+        <button
+          className="btn text"
+          onClick={() => {
+            setSickReason("");
+            setSickReportFor(s.id);
+          }}
+        >
+          Absagen
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <div>
+      <h1 style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>Home</h1>
+
+      {needsAvailability && !dismissed && (
+        <Sheet
+          title={`Verfügbarkeit für ${availabilityTargetMonth ? monthLabel(availabilityTargetMonth) : "den nächsten Monat"} fehlt noch`}
+          onClose={() => setDismissed(true)}
+        >
+          <p className="soft">Trag ein, an welchen Tagen du kannst, und reiche den Monat ein.</p>
+          <div className="actions">
+            <button className="btn" onClick={() => navigate("/verfuegbarkeit")}>
+              Jetzt eintragen
+            </button>
+            <button className="btn text" onClick={() => setDismissed(true)}>
+              Später
+            </button>
+          </div>
+        </Sheet>
       )}
 
+      <div className="sign" aria-busy={!loaded}>
+          <Awning />
+          <div className="sign-body">
+            {!loaded ? (
+              <span className="soft">Lädt…</span>
+            ) : nextShift ? (
+              <>
+                <span className="soft">
+                  {nextShift.date === today ? "Deine Schicht heute" : "Deine nächste Schicht"}
+                </span>
+                <div className="sign-time">{fmtRange(nextShift.start_time, nextShift.end_time)}</div>
+                <div className="strong">{fmtDayLong(nextShift.date)}</div>
+                <div>
+                  {nextShift.role_tag ? roleLabel(nextShift.role_tag) : `${typeLabel(nextShift.shift_type)}schicht`}
+                  {nextMates.length > 0 && <span className="soft"> mit {joinNames(nextMates)}</span>}
+                </div>
+                <div className="actions">{shiftActions(nextShift)}</div>
+              </>
+            ) : (
+              <>
+                <h2>In den nächsten 7 Tagen hast du frei</h2>
+                <p className="soft" style={{ margin: "4px 0 0" }}>
+                  Spätere Schichten stehen im Kalender.
+                </p>
+              </>
+            )}
+          </div>
+      </div>
+
       {adminPendingSwaps.length > 0 && (
-        <div className="card">
-          <h3>Schichttausch-Bestätigungen</h3>
+        <section className="section">
+          <h2>Schichttausch bestätigen</h2>
           {adminPendingSwaps.map((s) => (
-            <div className="shift-line" key={s.id}>
-              <span className="tag">
-                {s.shifts ? new Date(s.shifts.date).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : ""}
-              </span>
-              <span>
-                {s.requested_by_employee?.name} → {s.offered_to_employee?.name}
-              </span>
-              <span className="row-actions">
-                <button style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }} onClick={() => confirmSwap(s)}>
-                  Bestätigen
-                </button>
-                <button
-                  className="ghost"
-                  style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                  onClick={() => declineSwap(s.id)}
-                >
-                  Ablehnen
-                </button>
-              </span>
-            </div>
+            <SwapRequest key={s.id} swap={s} onConfirm={() => confirmSwap(s)} onDecline={() => declineSwap(s.id)} />
           ))}
-        </div>
+        </section>
       )}
 
       {adminPendingClaims.length > 0 && (
-        <div className="card">
-          <h3>Offene Schichten – Freiwillige</h3>
+        <section className="section">
+          <h2>Freiwillige für offene Schichten</h2>
           {adminPendingClaims.map((c) => (
-            <div className="shift-line" key={c.id}>
-              <span className="tag">
-                {c.shifts ? new Date(c.shifts.date).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) : ""}
-              </span>
-              <span>
-                {c.claimant?.name ?? "?"} kann übernehmen
-                {c.shifts ? ` (${c.shifts.shift_type === "frueh" ? "Früh" : "Spät"})` : ""}
-              </span>
-              <span className="row-actions">
-                <button style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }} onClick={() => confirmClaim(c)}>
-                  Bestätigen
-                </button>
-                <button
-                  className="ghost"
-                  style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                  onClick={() => declineClaim(c.id)}
-                >
-                  Ablehnen
-                </button>
-              </span>
-            </div>
+            <ClaimRequest key={c.id} claim={c} onConfirm={() => confirmClaim(c)} onDecline={() => declineClaim(c.id)} />
           ))}
-        </div>
+        </section>
       )}
 
-      <div className="card">
-        <h3>Heute im Dienst</h3>
-        {todayShifts.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Heute ist niemand eingeteilt.</p>}
-        {todayShifts.map((s) => (
-          <div key={s.id}>
-            <div className="shift-line">
-              <span className="tag">{s.shift_type === "frueh" ? "Früh" : "Spät"}</span>
-              <Avatar name={s.employees?.name ?? "?"} avatarUrl={s.employees?.avatar_url} size={28} />
-              <span>
-                {s.employee_id === null ? "Offen" : s.employees?.name ?? "–"}
-                {s.role_tag ? ` · ${s.role_tag}` : ""}
-              </span>
-              <span className="who">
-                {s.start_time}–{s.end_time}
-              </span>
-            </div>
-            {s.employee_id === null && (
-              <p style={{ margin: "0 0 0.6rem" }}>
+      <section className="section">
+        <h2>Heute im Dienst</h2>
+        {loaded && todayShifts.length === 0 && <p className="empty">Heute ist niemand eingeteilt</p>}
+        <div className="list">
+          {todayShifts.map((s) =>
+            s.employee_id === null ? (
+              <div className="row" key={s.id}>
+                <span className="grow">
+                  <span className="strong alert">Noch offen</span>
+                  <span className="sub">
+                    {shiftLabel(s.shift_type, s.role_tag)}, {fmtRange(s.start_time, s.end_time)}
+                  </span>
+                </span>
                 {myPendingClaims.has(s.id) ? (
-                  <span className="hint">Du hast dich gemeldet – wartet auf Bestätigung.</span>
+                  <span className="end small">
+                    Gemeldet, wartet
+                    <br />
+                    auf Bestätigung
+                  </span>
                 ) : (
-                  <button
-                    className="ghost"
-                    style={{ fontSize: "0.68rem", padding: "0.35rem 0.6rem" }}
-                    disabled={claimSubmitting === s.id}
-                    onClick={() => claimShift(s)}
-                  >
-                    {claimSubmitting === s.id ? "Melde…" : "Ich kann übernehmen"}
+                  <button className="btn quiet" disabled={claimSubmitting === s.id} onClick={() => claimShift(s)}>
+                    {claimSubmitting === s.id ? "Melde…" : "Übernehmen"}
                   </button>
                 )}
-              </p>
-            )}
-          </div>
-        ))}
-      </div>
+              </div>
+            ) : (
+              <div className="row" key={s.id}>
+                <Avatar name={s.employees?.name ?? "?"} avatarUrl={s.employees?.avatar_url} />
+                <span className="grow">
+                  {s.employee_id === employee.id ? <span className="strong">Du</span> : s.employees?.name ?? "–"}
+                  <span className="sub">{shiftLabel(s.shift_type, s.role_tag)}</span>
+                </span>
+                <span className="end">{fmtRange(s.start_time, s.end_time)}</span>
+              </div>
+            )
+          )}
+        </div>
+      </section>
 
       {(incomingSwaps.length > 0 || outgoingSwaps.length > 0) && (
-        <div className="card">
-          <h3>Schichttausch</h3>
+        <section className="section">
+          <h2>Schichttausch</h2>
           {incomingSwaps.map((s) => (
-            <div className="shift-line" key={s.id}>
-              <span className="tag">{swapLabel(s)}</span>
-              <span>{s.requested_by_employee?.name} bietet dir diese Schicht an</span>
-              <span className="row-actions">
-                <button style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }} onClick={() => respondToSwap(s.id, true)}>
+            <div className="request" key={s.id}>
+              <p>
+                <span className="strong">{s.requested_by_employee?.name}</span> bietet dir eine{" "}
+                {s.shifts ? `${typeLabel(s.shifts.shift_type)}schicht am ${fmtDayLong(s.shifts.date)}` : "Schicht"} an
+              </p>
+              <div className="actions">
+                <button className="btn" onClick={() => respondToSwap(s.id, true)}>
                   Annehmen
                 </button>
-                <button
-                  className="ghost"
-                  style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                  onClick={() => respondToSwap(s.id, false)}
-                >
+                <button className="btn text" onClick={() => respondToSwap(s.id, false)}>
                   Ablehnen
                 </button>
-              </span>
+              </div>
             </div>
           ))}
-          {outgoingSwaps.map((s) => (
-            <div className="shift-line" key={s.id}>
-              <span className="tag">{swapLabel(s)}</span>
-              <span>Angeboten an {s.offered_to_employee?.name}</span>
-              <span className="who">{swapStatusLabel[s.status]}</span>
-            </div>
-          ))}
-        </div>
+          <div className="list">
+            {outgoingSwaps.map((s) => (
+              <div className="row" key={s.id}>
+                <span className="grow">
+                  {s.shifts ? `${fmtDayShort(s.shifts.date)} ${typeLabel(s.shifts.shift_type)}` : "Schicht"} an{" "}
+                  {s.offered_to_employee?.name}
+                  <span className="sub">{swapStatusLabel[s.status]}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
-      <div className="card">
-        <h3>Meine Woche</h3>
-        {weekDays.map((d) => {
-          const dayShifts = shifts.filter((s) => s.date === d);
-          return (
-            <div key={d}>
-              {dayShifts.length === 0 ? (
-                <div className="shift-line">
-                  <span className="tag">
-                    {new Date(d).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}
-                  </span>
-                  <span style={{ color: "var(--ink-soft)" }}>frei</span>
-                  <span className="who" />
+      <section className="section">
+        <h2>Meine Woche</h2>
+        <div className="list">
+          {weekDays.map((d) => {
+            const dayShifts = shifts.filter((s) => s.date === d);
+            if (dayShifts.length === 0) {
+              return (
+                <div className="row" key={d}>
+                  <span className="day">{fmtDayShort(d)}</span>
+                  <span className="grow soft">frei</span>
                 </div>
-              ) : (
-                dayShifts.map((s) => (
-                  <div key={s.id}>
-                    <div className="shift-line">
-                      <span className="tag">
-                        {new Date(s.date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}
-                      </span>
-                      <span>
-                        {s.shift_type === "frueh" ? "Früh" : "Spät"}
-                        {s.role_tag ? ` · ${s.role_tag}` : ""}
-                      </span>
-                      <span className="who">
-                        {s.start_time}–{s.end_time}
-                      </span>
-                    </div>
-                    {swapRequestedShiftIds.has(s.id) ? (
-                      <p className="hint" style={{ margin: "0 0 0.5rem" }}>
-                        Tauschanfrage gestellt – wartet auf Antwort.
-                      </p>
-                    ) : weekSwapPickerFor === s.id ? (
-                      <div style={{ margin: "0 0 0.5rem" }}>
-                        {weekSwapColleaguesLoading ? (
-                          <p className="hint">Prüfe Verfügbarkeit…</p>
-                        ) : availableWeekSwapColleagues.length === 0 ? (
-                          <p className="hint">Niemand hat für diesen Tag/diese Schicht "kann" angegeben.</p>
-                        ) : (
-                          <div className="row-actions">
-                            <select style={{ flex: 1 }} value={weekSwapTarget} onChange={(e) => setWeekSwapTarget(e.target.value)}>
-                              <option value="">Kolleg:in wählen…</option>
-                              {availableWeekSwapColleagues.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                              disabled={!weekSwapTarget}
-                              onClick={() => offerWeekSwap(s.id)}
-                            >
-                              Anbieten
-                            </button>
-                          </div>
-                        )}
-                        <p style={{ margin: "0.3rem 0 0" }}>
-                          <button
-                            className="ghost"
-                            style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                            onClick={() => setWeekSwapPickerFor(null)}
-                          >
-                            Abbrechen
-                          </button>
-                        </p>
-                      </div>
-                    ) : sickReportFor === s.id ? (
-                      <div style={{ margin: "0 0 0.5rem" }}>
-                        <textarea
-                          rows={2}
-                          style={{ width: "100%", resize: "vertical" }}
-                          placeholder="Begründung (Pflichtfeld, z. B. krank)…"
-                          value={sickReason}
-                          onChange={(e) => setSickReason(e.target.value)}
-                        />
-                        <div className="row-actions" style={{ marginTop: "0.3rem" }}>
-                          <button
-                            style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                            disabled={!sickReason.trim() || sickSubmitting}
-                            onClick={() => reportSickness(s.id, s.date, s.shift_type)}
-                          >
-                            Absagen bestätigen
-                          </button>
-                          <button
-                            className="ghost"
-                            style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                            onClick={() => {
-                              setSickReportFor(null);
-                              setSickReason("");
-                            }}
-                          >
-                            Abbrechen
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="row-actions" style={{ margin: "0 0 0.5rem" }}>
-                        <button
-                          className="ghost"
-                          style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                          onClick={() => openWeekSwapPicker(s.id, s.date, s.start_time, s.end_time)}
-                        >
-                          Tauschen
-                        </button>
-                        <button
-                          className="ghost"
-                          style={{ fontSize: "0.66rem", padding: "0.3rem 0.55rem" }}
-                          onClick={() => setSickReportFor(s.id)}
-                        >
-                          Absagen (krank o. ä.)
-                        </button>
-                      </p>
-                    )}
+              );
+            }
+            return dayShifts.map((s) => {
+              const content = (
+                <>
+                  <span className="day">{fmtDayShort(s.date)}</span>
+                  <span className="grow strong">{shiftLabel(s.shift_type, s.role_tag)}</span>
+                  <span className="end">{fmtRange(s.start_time, s.end_time)}</span>
+                </>
+              );
+              // Die nächste Schicht trägt ihre Aktionen schon oben auf der Karte.
+              if (s.id === nextShift?.id) {
+                return (
+                  <div className="row" key={s.id}>
+                    {content}
                   </div>
-                ))
-              )}
-            </div>
-          );
-        })}
-      </div>
+                );
+              }
+              const open = openWeekShift === s.id;
+              return (
+                <div key={s.id}>
+                  <button className="row" aria-expanded={open} onClick={() => setOpenWeekShift(open ? null : s.id)}>
+                    {content}
+                    <IconChevronDown />
+                  </button>
+                  {open && (
+                    <div className="row-detail">
+                      <div className="actions">{shiftActions(s)}</div>
+                    </div>
+                  )}
+                </div>
+              );
+            });
+          })}
+        </div>
+      </section>
 
       {employee.bake_team_id && (
-        <div className="card">
-          <h3>Nächste Backschicht</h3>
-          {bakes.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Keine anstehenden Backtermine.</p>}
-          {bakes.map((b) => (
-            <div className="shift-line" key={b.id}>
-              <span className="tag">
-                {new Date(b.date).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}
-              </span>
-              <span>
-                {b.cake_items?.name}
-                {b.note ? ` (${b.note})` : ""}
-              </span>
-              <span className="who">
-                {b.quantity} {b.cake_items?.default_unit}
-              </span>
-            </div>
-          ))}
-        </div>
+        <section className="section">
+          <h2>Nächste Backschicht</h2>
+          {bakes.length === 0 && <p className="empty">Keine anstehenden Backtermine</p>}
+          <div className="list">
+            {bakes.map((b) => (
+              <div className="row" key={b.id}>
+                <span className="day">{fmtDayShort(b.date)}</span>
+                <span className="grow">
+                  {b.cake_items?.name}
+                  {b.note && <span className="sub">{b.note}</span>}
+                </span>
+                <span className="end">
+                  {b.quantity} {b.cake_items?.default_unit}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
-      <div className="card">
-        <h3>Aktuelles</h3>
+      <section className="section">
+        <h2>Aktuelles</h2>
         {employee.role === "admin" && (
-          <div style={{ marginBottom: "0.75rem" }}>
-            <div className="row-actions">
-              <input
-                style={{ flex: 1 }}
-                placeholder="Neue Ankündigung…"
-                value={newAnnouncement}
-                onChange={(e) => setNewAnnouncement(e.target.value)}
-              />
-              <button onClick={postAnnouncement} disabled={postingAnnouncement || !newAnnouncement.trim()}>
-                {postingAnnouncement ? "Sende…" : "Teilen"}
-              </button>
-            </div>
+          <div style={{ margin: "8px 0 12px" }}>
+            <textarea
+              rows={2}
+              aria-label="Neue Ankündigung"
+              placeholder="Neue Ankündigung ans Team"
+              value={newAnnouncement}
+              onChange={(e) => setNewAnnouncement(e.target.value)}
+            />
             <input
               ref={announcementImageInputRef}
               type="file"
               accept="image/*"
               style={{ display: "none" }}
-              onChange={(e) => setNewAnnouncementImage(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                setNewAnnouncementImage(e.target.files?.[0] ?? null);
+                e.target.value = "";
+              }}
             />
-            <p style={{ margin: "0.4rem 0 0" }}>
-              <button className="ghost" style={{ fontSize: "0.72rem" }} onClick={() => announcementImageInputRef.current?.click()}>
-                {newAnnouncementImage ? `📷 ${newAnnouncementImage.name}` : "📷 Bild anhängen (optional)"}
+            <div className="actions" style={{ marginTop: 8 }}>
+              <button className="btn" onClick={postAnnouncement} disabled={postingAnnouncement || !newAnnouncement.trim()}>
+                {postingAnnouncement ? "Sende…" : "Teilen"}
               </button>
-              {newAnnouncementImage && (
-                <button className="ghost" style={{ fontSize: "0.72rem" }} onClick={() => setNewAnnouncementImage(null)}>
-                  entfernen
+              {newAnnouncementImage ? (
+                <button className="btn text" onClick={() => setNewAnnouncementImage(null)}>
+                  Bild entfernen
+                </button>
+              ) : (
+                <button className="btn text" onClick={() => announcementImageInputRef.current?.click()}>
+                  <IconImage />
+                  Bild anhängen
                 </button>
               )}
-            </p>
+            </div>
+            {newAnnouncementImage && <p className="hint" style={{ overflowWrap: "anywhere" }}>{newAnnouncementImage.name}</p>}
           </div>
         )}
-        {announcements.length === 0 && <p style={{ color: "var(--ink-soft)" }}>Noch keine Neuigkeiten.</p>}
+        {loaded && announcements.length === 0 && <p className="empty">Noch keine Neuigkeiten</p>}
         {announcements.map((a) => (
-          <div key={a.id} style={{ padding: "0.5rem 0", borderBottom: "1px solid var(--border)" }}>
-            <p style={{ margin: 0 }}>{a.body}</p>
-            {a.image_url && (
-              <img src={a.image_url} alt="" style={{ marginTop: "0.4rem", borderRadius: "8px", maxHeight: "220px", objectFit: "cover" }} />
-            )}
-            <span style={{ fontSize: "0.68rem", color: "var(--ink-soft)" }}>
-              {a.employees?.name ?? "Admin"} ·{" "}
-              {new Date(a.created_at).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}
+          <div className="news" key={a.id}>
+            <p>{a.body}</p>
+            {a.image_url && <img src={a.image_url} alt="" />}
+            <span className="sub">
+              {a.employees?.name ?? "Admin"}, {fmtDayShort(new Date(a.created_at))}
             </span>
           </div>
         ))}
-      </div>
+      </section>
     </div>
   );
 }

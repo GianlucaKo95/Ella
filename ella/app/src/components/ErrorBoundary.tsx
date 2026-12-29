@@ -18,9 +18,9 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.error) {
       return (
-        <div className="app-shell" style={{ padding: "2rem", textAlign: "center" }}>
+        <div className="app-shell" style={{ paddingTop: 48, textAlign: "center" }}>
           <p>Etwas ist schiefgelaufen. Bitte die Seite neu laden.</p>
-          <button onClick={() => window.location.reload()}>Neu laden</button>
+          <button className="btn" onClick={() => window.location.reload()}>Neu laden</button>
         </div>
       );
     }
