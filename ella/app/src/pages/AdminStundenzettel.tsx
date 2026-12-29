@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
-import { hoursBetween, toDateStr } from "../lib/dates";
+import { toDateStr } from "../lib/dates";
+import { dayLabel, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
 import { downloadCsv } from "../lib/csv";
-import { fmtDayLong, fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
+import { fmtDayLong, fmtDayShort, fmtHours, fmtRange } from "../lib/format";
 import { useBillingPeriod } from "../lib/useBillingPeriod";
 import { IconChevronRight } from "../components/icons";
 import { TimesheetForm, type TimesheetValues } from "../components/TimesheetForm";
@@ -43,14 +44,13 @@ type Row = {
   date: string;
   employeeId: string;
   name: string;
-  shift: ShiftRow | null; // null = zusätzliche Zeit
+  shifts: ShiftRow[] | null; // Früh und Spät am selben Tag zusammen, null = zusätzliche Zeit
+  entryIds: string[];
+  byAdmin: boolean;
   entry: Omit<TimesheetEntry, "shift_id"> | null;
   hours: number; // nur Eingetragenes zählt, ohne Bestätigung 0
   confirmed: boolean;
 };
-
-const netHours = (e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">) =>
-  hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
 
 export function AdminStundenzettel() {
   const billing = useBillingPeriod();
@@ -119,17 +119,21 @@ export function AdminStundenzettel() {
     const { data: ownData, error: ownError } = await ownQuery;
     failed ||= !!ownError;
 
-    const built: Row[] = shiftList.map((shift) => {
-      const entry = entryMap[shift.id] ?? null;
+    const built: Row[] = groupShifts(shiftList).map((group) => {
+      const saved = group.map((s) => entryMap[s.id]).filter(Boolean);
+      const entry = mergeEntries(saved);
+      const [first] = group;
       return {
-        key: shift.id,
-        date: shift.date,
-        employeeId: shift.employee_id,
-        name: shift.employees?.name ?? "–",
-        shift,
+        key: first.id,
+        date: first.date,
+        employeeId: first.employee_id,
+        name: first.employees?.name ?? "–",
+        shifts: group,
+        entryIds: saved.map((e) => e.id),
+        byAdmin: saved.some((e) => !!e.edited_by && e.edited_by !== first.employee_id),
         entry,
         hours: entry ? netHours(entry) : 0,
-        confirmed: !!entry
+        confirmed: saved.length === group.length
       };
     });
     for (const own of (ownData as unknown as OwnEntry[]) || []) {
@@ -138,13 +142,15 @@ export function AdminStundenzettel() {
         date: own.date,
         employeeId: own.employee_id,
         name: own.employees?.name ?? "–",
-        shift: null,
+        shifts: null,
+        entryIds: [own.id],
+        byAdmin: !!own.edited_by && own.edited_by !== own.employee_id,
         entry: own,
         hours: netHours(own),
         confirmed: true
       });
     }
-    const startOf = (r: Row) => r.date + (r.shift?.start_time ?? r.entry!.actual_start);
+    const startOf = (r: Row) => r.date + (r.shifts?.[0].start_time ?? r.entry!.actual_start);
     built.sort((x, y) => startOf(x).localeCompare(startOf(y)));
     if (run !== latestLoad.current) return;
     setRows(built);
@@ -163,7 +169,7 @@ export function AdminStundenzettel() {
       const key = r.employeeId;
       const cur = map.get(key) ?? { name: r.name, hours: 0, confirmedCount: 0, openCount: 0, ownCount: 0 };
       cur.hours += r.hours;
-      if (!r.shift) cur.ownCount += 1;
+      if (!r.shifts) cur.ownCount += 1;
       else if (r.confirmed) cur.confirmedCount += 1;
       else cur.openCount += 1;
       map.set(key, cur);
@@ -173,7 +179,7 @@ export function AdminStundenzettel() {
 
   const grandTotal = useMemo(() => rows.reduce((sum, r) => sum + r.hours, 0), [rows]);
   const openCount = rows.filter((r) => !r.confirmed).length;
-  const ownHours = rows.filter((r) => !r.shift).reduce((sum, r) => sum + r.hours, 0);
+  const ownHours = rows.filter((r) => !r.shifts).reduce((sum, r) => sum + r.hours, 0);
 
   // Admins sind nicht an den laufenden Zeitraum gebunden, gerade abgeschlossene
   // müssen sich noch korrigieren lassen.
@@ -188,10 +194,10 @@ export function AdminStundenzettel() {
 
   async function saveRow(row: Row, values: TimesheetValues, date: string) {
     const base = { ...values, updated_at: new Date().toISOString() };
-    const { error } = row.shift
+    const { error } = row.shifts
       ? await supabase
           .from("timesheet_entries")
-          .upsert({ ...base, employee_id: row.employeeId, shift_id: row.shift.id }, { onConflict: "shift_id" })
+          .upsert(splitEntry(row.shifts, { ...base, employee_id: row.employeeId }), { onConflict: "shift_id" })
       : await supabase.from("timesheet_entries").update({ ...base, date }).eq("id", row.entry!.id);
     finish(error);
   }
@@ -202,10 +208,10 @@ export function AdminStundenzettel() {
   }
 
   async function deleteRow(row: Row) {
-    const what = row.shift ? "Bestätigung" : "Eintrag";
-    const effect = row.shift ? " Die Schicht zählt dann mit 0 Stunden." : "";
+    const what = row.shifts ? "Bestätigung" : "Eintrag";
+    const effect = row.shifts ? " Die Schicht zählt dann mit 0 Stunden." : "";
     if (!confirm(`${what} von ${row.name} am ${fmtDayShort(row.date)} löschen?${effect}`)) return;
-    const { error } = await supabase.from("timesheet_entries").delete().eq("id", row.entry!.id);
+    const { error } = await supabase.from("timesheet_entries").delete().in("id", row.entryIds);
     finish(error);
   }
 
@@ -214,8 +220,7 @@ export function AdminStundenzettel() {
     min: toDateStr(period.start),
     max: toDateStr(period.end) < todayStr ? toDateStr(period.end) : todayStr
   };
-  const shiftsOf = (employeeId: string) => rows.filter((r) => r.shift && r.employeeId === employeeId);
-  const byAdmin = (r: Row) => !!r.entry?.edited_by && r.entry.edited_by !== r.employeeId;
+  const shiftsOf = (employeeId: string) => rows.filter((r) => r.shifts && r.employeeId === employeeId);
 
   function exportCsv() {
     if (!period) return;
@@ -223,12 +228,12 @@ export function AdminStundenzettel() {
     const body = rows.map((r) => [
       r.date,
       r.name,
-      r.shift ? typeLabel(r.shift.shift_type) : "Zusätzlich",
+      r.shifts ? dayLabel(r.shifts) : "Zusätzlich",
       r.entry ? r.entry.actual_start.slice(0, 5) : "",
       r.entry ? r.entry.actual_end.slice(0, 5) : "",
       r.entry ? r.entry.break_minutes : "",
       r.hours.toFixed(2).replace(".", ","),
-      byAdmin(r) ? "vom Admin bearbeitet" : !r.shift ? "selbst eingetragen" : r.confirmed ? "ja" : "nein",
+      r.byAdmin ? "vom Admin bearbeitet" : !r.shifts ? "selbst eingetragen" : r.confirmed ? "ja" : r.entry ? "teilweise" : "nein",
       r.entry?.note ?? ""
     ]);
     const filename = `stundenzettel_${toDateStr(period.start)}_bis_${toDateStr(period.end)}${employeeFilter ? "_" + (employeeOptions.find((e) => e.id === employeeFilter)?.name ?? "") : ""}.csv`;
@@ -316,16 +321,16 @@ export function AdminStundenzettel() {
                 <span className="grow">
                   {r.name}
                   <span className="sub">
-                    {fmtDayShort(r.date)} {r.shift ? typeLabel(r.shift.shift_type) : "Zusätzlich"}
+                    {fmtDayShort(r.date)} {r.shifts ? dayLabel(r.shifts) : "Zusätzlich"}
                     {r.entry && `, ${fmtRange(r.entry.actual_start, r.entry.actual_end)}`}
                   </span>
                   {r.entry && r.entry.break_minutes > 0 && <span className="sub">{r.entry.break_minutes} Min. Pause</span>}
                   {r.entry?.note && <span className="sub">{r.entry.note}</span>}
-                  {byAdmin(r) && <span className="sub">vom Admin bearbeitet</span>}
+                  {r.byAdmin && <span className="sub">vom Admin bearbeitet</span>}
                 </span>
                 <span className="end">
                   {fmtHours(r.hours)} Std.
-                  {!r.confirmed && <span className="sub alert">nicht bestätigt</span>}
+                  {!r.confirmed && <span className="sub alert">{r.entry ? "teilweise bestätigt" : "nicht bestätigt"}</span>}
                 </span>
                 <IconChevronRight />
               </button>
@@ -338,8 +343,8 @@ export function AdminStundenzettel() {
         <Sheet
           title={editing.name}
           subtitle={
-            editing.shift
-              ? `${fmtDayLong(editing.date)}, ${typeLabel(editing.shift.shift_type)}`
+            editing.shifts
+              ? `${fmtDayLong(editing.date)}, ${dayLabel(editing.shifts)}`
               : "Zusätzliche Zeit"
           }
           onClose={() => setEditing(null)}
@@ -347,17 +352,19 @@ export function AdminStundenzettel() {
           <TimesheetForm
             key={editing.key}
             initial={
-              editing.entry ?? {
-                actual_start: editing.shift!.start_time,
-                actual_end: editing.shift!.end_time,
-                break_minutes: 0,
-                note: null
-              }
+              editing.shifts
+                ? {
+                    actual_start: editing.entry?.actual_start ?? plannedStart(editing.shifts),
+                    actual_end: editing.confirmed ? editing.entry!.actual_end : plannedEnd(editing.shifts),
+                    break_minutes: editing.entry?.break_minutes ?? 0,
+                    note: editing.entry?.note ?? null
+                  }
+                : editing.entry!
             }
             initialDate={editing.date}
-            dateRange={editing.shift ? undefined : range ?? undefined}
+            dateRange={editing.shifts ? undefined : range ?? undefined}
             notePlaceholder="z. B. nachgetragen nach Rücksprache"
-            deleteLabel={editing.shift ? "Bestätigung löschen" : "Löschen"}
+            deleteLabel={editing.shifts ? "Bestätigung löschen" : "Löschen"}
             onSave={(values, date) => saveRow(editing, values, date)}
             onCancel={() => setEditing(null)}
             onDelete={editing.entry ? () => deleteRow(editing) : undefined}
@@ -386,7 +393,7 @@ export function AdminStundenzettel() {
             shiftsOn={(date) =>
               shiftsOf(newEmployeeId)
                 .filter((r) => r.date === date)
-                .map((r) => `${typeLabel(r.shift!.shift_type)} ${fmtRange(r.shift!.start_time, r.shift!.end_time)}`)
+                .map((r) => `${dayLabel(r.shifts!)} ${fmtRange(plannedStart(r.shifts!), plannedEnd(r.shifts!))}`)
             }
             notePlaceholder="z. B. eingesprungen, Einkauf"
             disabled={!newEmployeeId}

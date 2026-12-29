@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
-import { billingPeriod, hoursBetween, parseDateStr, toDateStr } from "../lib/dates";
+import { billingPeriod, parseDateStr, toDateStr } from "../lib/dates";
 import { fmtHours, fmtPeriod } from "../lib/format";
+import { groupShifts, mergeEntries, netHours } from "../lib/workDays";
 import { IconChevronRight } from "./icons";
 import { Sheet } from "./ui";
 
@@ -30,7 +31,7 @@ export function HoursHistory({
     Promise.all([
       supabase
         .from("shifts")
-        .select("id,date")
+        .select("id,date,start_time,end_time")
         .eq("status", "published")
         .eq("employee_id", employeeId)
         .gte("date", firstDay ?? "2000-01-01")
@@ -54,15 +55,15 @@ export function HoursHistory({
         if (!sums.has(key)) sums.set(key, { ...p, hours: 0, open: 0 });
         return sums.get(key)!;
       };
-      const hoursOf = (e: { actual_start: string; actual_end: string; break_minutes: number }) =>
-        hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
       const byShift = new Map(entryRes.data.filter((e) => e.shift_id).map((e) => [e.shift_id, e]));
-      for (const s of shiftRes.data) {
-        const entry = byShift.get(s.id);
-        if (entry) sumFor(s.date).hours += hoursOf(entry);
-        else sumFor(s.date).open += 1;
+      for (const group of groupShifts(shiftRes.data)) {
+        const saved = group.flatMap((s) => byShift.get(s.id) ?? []);
+        const entry = mergeEntries(saved);
+        const sum = sumFor(group[0].date);
+        if (entry) sum.hours += netHours(entry);
+        if (saved.length < group.length) sum.open += 1;
       }
-      for (const e of entryRes.data) if (!e.shift_id && (!firstDay || e.date >= firstDay)) sumFor(e.date).hours += hoursOf(e);
+      for (const e of entryRes.data) if (!e.shift_id && (!firstDay || e.date >= firstDay)) sumFor(e.date).hours += netHours(e);
       setPeriods([...sums.values()].sort((a, b) => b.start.getTime() - a.start.getTime()));
     });
     return () => {

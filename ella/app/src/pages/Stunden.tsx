@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
-import {
-  billingPeriod,
-  hoursBetween,
-  toDateStr
-} from "../lib/dates";
-import { fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
+import { billingPeriod, toDateStr } from "../lib/dates";
+import { fmtDayShort, fmtHours, fmtRange } from "../lib/format";
+import { dayLabel, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
 import { IconChevronDown } from "../components/icons";
 import { TimesheetForm, type TimesheetValues } from "../components/TimesheetForm";
 import { HoursHistory } from "../components/HoursHistory";
@@ -37,11 +34,6 @@ type OwnEntry = Omit<TimesheetEntry, "shift_id"> & { date: string };
 
 // Was gerade bearbeitet wird: Schicht-ID, Eintrags-ID oder "new".
 const NEW = "new";
-
-// Netto-Arbeitszeit einer Stundenzettel-Zeile (Ende minus Anfang minus Pause).
-function entryHours(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">): number {
-  return hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
-}
 
 function entrySummary(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">): string {
   return `${fmtRange(e.actual_start, e.actual_end)}${e.break_minutes > 0 ? `, ${e.break_minutes} Min. Pause` : ""}`;
@@ -129,11 +121,11 @@ export function Stunden({ employee }: { employee: Employee }) {
     load();
   }
 
-  async function saveEntry(shift: Shift, values: TimesheetValues) {
+  async function saveEntry(group: Shift[], values: TimesheetValues) {
     const { error } = await supabase
       .from("timesheet_entries")
       .upsert(
-        { ...values, employee_id: employee.id, shift_id: shift.id, updated_at: new Date().toISOString() },
+        splitEntry(group, { ...values, employee_id: employee.id, updated_at: new Date().toISOString() }),
         { onConflict: "shift_id" }
       );
     finish(error);
@@ -153,17 +145,27 @@ export function Stunden({ employee }: { employee: Employee }) {
     finish(error);
   }
 
-  const totalHours = useMemo(
-    () => [...Object.values(entries), ...ownEntries].reduce((sum, e) => sum + entryHours(e), 0),
-    [entries, ownEntries]
-  );
-  const openCount = shifts.length - Object.keys(entries).length;
-
-  // Geplante Schichten und eigene Zeiten in einer Liste nach Datum.
-  const items = [
-    ...shifts.map((shift) => ({ key: shift.id, sort: shift.date + shift.start_time, shift, own: null })),
-    ...ownEntries.map((own) => ({ key: own.id, sort: own.date + own.actual_start, shift: null, own }))
-  ].sort((a, b) => a.sort.localeCompare(b.sort));
+  // Geplante Tage (Früh und Spät zusammen ein Eintrag) und eigene Zeiten in einer Liste nach Datum.
+  const items = useMemo(() => {
+    const planned = groupShifts(shifts).map((group) => {
+      const saved = group.map((s) => entries[s.id]).filter(Boolean);
+      const entry = mergeEntries(saved);
+      const byAdmin = saved.some((e) => e.edited_by && e.edited_by !== employee.id);
+      return { key: group[0].id, sort: group[0].date + group[0].start_time, group, own: null, entry, byAdmin, complete: saved.length === group.length };
+    });
+    const added = ownEntries.map((own) => ({
+      key: own.id,
+      sort: own.date + own.actual_start,
+      group: null,
+      own,
+      entry: own,
+      byAdmin: !!own.edited_by && own.edited_by !== employee.id,
+      complete: true
+    }));
+    return [...planned, ...added].sort((a, b) => a.sort.localeCompare(b.sort));
+  }, [shifts, entries, ownEntries, employee.id]);
+  const totalHours = items.reduce((sum, i) => sum + (i.entry ? netHours(i.entry) : 0), 0);
+  const openCount = items.filter((i) => !i.complete).length;
 
   function ownForm(entry: OwnEntry | null) {
     return (
@@ -173,7 +175,7 @@ export function Stunden({ employee }: { employee: Employee }) {
         dateRange={{ min: currentStart, max: todayStr }}
         markedDates={new Set(shifts.map((s) => s.date))}
         shiftsOn={(date) =>
-          shifts.filter((s) => s.date === date).map((s) => `${typeLabel(s.shift_type)} ${fmtRange(s.start_time, s.end_time)}`)
+          groupShifts(shifts.filter((s) => s.date === date)).map((g) => `${dayLabel(g)} ${fmtRange(plannedStart(g), plannedEnd(g))}`)
         }
         notePlaceholder="z. B. eingesprungen, Einkauf"
         onSave={(values, date) => saveOwnEntry(entry?.id ?? null, values, date)}
@@ -221,25 +223,24 @@ export function Stunden({ employee }: { employee: Employee }) {
 
       {items.length > 0 && (
         <div className="fold list">
-          {items.map(({ key, shift, own }) => {
-            const entry = shift ? entries[shift.id] : own;
+          {items.map(({ key, group, own, entry, byAdmin, complete }) => {
             const editing = editingId === key;
             const content = (
               <>
                 <span className="grow">
-                  {shift ? `${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
+                  {group ? `${fmtDayShort(group[0].date)} ${dayLabel(group)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
                   <span className="sub">
-                    {entry ? entrySummary(entry) : `geplant ${fmtRange(shift!.start_time, shift!.end_time)}`}
+                    {entry ? entrySummary(entry) : `geplant ${fmtRange(plannedStart(group!), plannedEnd(group!))}`}
                   </span>
                   {entry?.note && <span className="sub">{entry.note}</span>}
-                  {entry?.edited_by && entry.edited_by !== employee.id && <span className="sub">vom Admin bearbeitet</span>}
+                  {byAdmin && <span className="sub">vom Admin bearbeitet</span>}
                 </span>
-                {entry ? (
-                  <span className="end">{fmtHours(entryHours(entry))} Std.</span>
+                {complete ? (
+                  <span className="end">{fmtHours(netHours(entry!))} Std.</span>
                 ) : locked ? (
                   <span className="end">
-                    0 Std.
-                    <span className="sub">nicht bestätigt</span>
+                    {fmtHours(entry ? netHours(entry) : 0)} Std.
+                    <span className="sub">{entry ? "nur teilweise bestätigt" : "nicht bestätigt"}</span>
                   </span>
                 ) : (
                   <span className="end strong alert">Bestätigen</span>
@@ -265,13 +266,16 @@ export function Stunden({ employee }: { employee: Employee }) {
                 </button>
                 {editing && (
                   <div className="row-detail">
-                    {shift ? (
+                    {group ? (
                       <TimesheetForm
-                        initial={
-                          entry ?? { actual_start: shift.start_time, actual_end: shift.end_time, break_minutes: 0, note: null }
-                        }
+                        initial={{
+                          actual_start: entry?.actual_start ?? plannedStart(group),
+                          actual_end: complete ? entry!.actual_end : plannedEnd(group),
+                          break_minutes: entry?.break_minutes ?? 0,
+                          note: entry?.note ?? null
+                        }}
                         notePlaceholder="z. B. Kasse abgerechnet"
-                        onSave={(values) => saveEntry(shift, values)}
+                        onSave={(values) => saveEntry(group, values)}
                         onCancel={() => setEditingId(null)}
                       />
                     ) : (
