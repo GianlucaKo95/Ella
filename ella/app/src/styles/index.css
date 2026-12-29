@@ -469,7 +469,7 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
 .date-panel { margin-top: 8px; padding: 4px 8px 8px; border: 1px solid var(--line); border-radius: 14px; }
 .date-panel .period { padding-left: 8px; }
 .date-panel .period .icon-btn:last-child { margin-right: 0; }
-.date-panel .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .date-grid { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; }
 .date-grid button {
   position: relative;

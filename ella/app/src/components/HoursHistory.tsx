@@ -12,11 +12,13 @@ type PeriodSum = { start: Date; end: Date; hours: number; open: number };
 export function HoursHistory({
   employeeId,
   startDay,
+  firstDay,
   onSelect,
   onClose
 }: {
   employeeId: string;
   startDay: number;
+  firstDay: string | null;
   onSelect: (periodStart: Date) => void;
   onClose: () => void;
 }) {
@@ -31,6 +33,7 @@ export function HoursHistory({
         .select("id,date")
         .eq("status", "published")
         .eq("employee_id", employeeId)
+        .gte("date", firstDay ?? "2000-01-01")
         .lte("date", toDateStr(new Date()))
         .order("date", { ascending: false }),
       supabase
@@ -59,13 +62,13 @@ export function HoursHistory({
         if (entry) sumFor(s.date).hours += hoursOf(entry);
         else sumFor(s.date).open += 1;
       }
-      for (const e of entryRes.data) if (!e.shift_id) sumFor(e.date).hours += hoursOf(e);
+      for (const e of entryRes.data) if (!e.shift_id && (!firstDay || e.date >= firstDay)) sumFor(e.date).hours += hoursOf(e);
       setPeriods([...sums.values()].sort((a, b) => b.start.getTime() - a.start.getTime()));
     });
     return () => {
       cancelled = true;
     };
-  }, [employeeId, startDay]);
+  }, [employeeId, startDay, firstDay]);
 
   return (
     <Sheet title="Frühere Stunden" subtitle="Tippe auf einen Zeitraum, um die einzelnen Schichten zu sehen" onClose={onClose}>

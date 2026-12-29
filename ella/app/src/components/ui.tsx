@@ -35,18 +35,20 @@ export function PeriodNav({
   onPrev,
   onNext,
   onToday,
-  todayLabel = "Heute"
+  todayLabel = "Heute",
+  prevDisabled = false
 }: {
   title: string;
   onPrev: () => void;
   onNext: () => void;
   onToday: () => void;
   todayLabel?: string;
+  prevDisabled?: boolean;
 }) {
   return (
     <div className="period">
       <h1>{title}</h1>
-      <button type="button" className="icon-btn" onClick={onPrev} aria-label="Zurück">
+      <button type="button" className="icon-btn" onClick={onPrev} disabled={prevDisabled} aria-label="Zurück">
         <IconChevronLeft />
       </button>
       <button type="button" className="btn text" onClick={onToday}>
@@ -83,6 +85,7 @@ export function BillingPeriodNav({ billing }: { billing: ReturnType<typeof useBi
       <PeriodNav
         title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
         onPrev={billing.prev}
+        prevDisabled={!billing.hasPrev}
         onNext={billing.next}
         onToday={billing.current}
         todayLabel="Aktuell"

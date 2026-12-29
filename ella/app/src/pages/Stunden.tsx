@@ -204,9 +204,11 @@ export function Stunden({ employee }: { employee: Employee }) {
             Zeit eintragen
           </button>
         )}
-        <button className={isCurrent ? "btn text" : "btn quiet"} onClick={() => setHistoryOpen(true)} disabled={!period}>
-          Frühere Stunden
-        </button>
+        {billing.hasHistory && (
+          <button className={isCurrent ? "btn text" : "btn quiet"} onClick={() => setHistoryOpen(true)} disabled={!period}>
+            Frühere Stunden
+          </button>
+        )}
       </div>
 
       {loadFailed && (
@@ -286,6 +288,7 @@ export function Stunden({ employee }: { employee: Employee }) {
         <HoursHistory
           employeeId={employee.id}
           startDay={billing.startDay}
+          firstDay={billing.firstDay}
           onSelect={(start) => {
             billing.goTo(start);
             setEditingId(null);
