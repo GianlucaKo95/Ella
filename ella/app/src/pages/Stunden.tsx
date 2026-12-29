@@ -1,9 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { fetchAppSettings, supabase, type Employee } from "../lib/supabase";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { supabase, type Employee } from "../lib/supabase";
 import {
-  addMonths,
-  billingPeriod,
-  formatDayMonth,
   hoursBetween,
   parseDateStr,
   toDateStr
@@ -11,7 +8,9 @@ import {
 import { fmtDayShort, fmtHours, fmtRange, joinNames, typeLabel } from "../lib/format";
 import { IconChevronDown } from "../components/icons";
 import { DatePicker } from "../components/DatePicker";
-import { PeriodNav, Sheet, TimeSelect } from "../components/ui";
+import { HoursHistory } from "../components/HoursHistory";
+import { useBillingPeriod } from "../lib/useBillingPeriod";
+import { BillingPeriodNav, Sheet, TimeSelect } from "../components/ui";
 
 type Shift = {
   id: string;
@@ -49,8 +48,10 @@ function entrySummary(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "b
 
 export function Stunden({ employee }: { employee: Employee }) {
   const todayStr = toDateStr(new Date());
-  const [billingStartDay, setBillingStartDay] = useState(1);
-  const [refDate, setRefDate] = useState(new Date());
+  const billing = useBillingPeriod();
+  const { period } = billing;
+  const latestLoad = useRef(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [entries, setEntries] = useState<Record<string, TimesheetEntry>>({});
   const [ownEntries, setOwnEntries] = useState<OwnEntry[]>([]);
@@ -64,13 +65,10 @@ export function Stunden({ employee }: { employee: Employee }) {
   });
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    fetchAppSettings().then((s) => setBillingStartDay(s.billing_period_start_day));
-  }, []);
-
-  const period = useMemo(() => billingPeriod(refDate, billingStartDay), [refDate, billingStartDay]);
-
   async function load() {
+    if (!period) return;
+    // Beim schnellen Blättern zählt nur die zuletzt gestartete Abfrage.
+    const run = ++latestLoad.current;
     // Eigene Abfrage, damit das Bestätigen der Schichten auch dann läuft, wenn
     // Migration 0039 (Spalte `date`) noch nicht eingespielt ist.
     supabase
@@ -80,7 +78,9 @@ export function Stunden({ employee }: { employee: Employee }) {
       .is("shift_id", null)
       .gte("date", toDateStr(period.start))
       .lte("date", toDateStr(period.end))
-      .then(({ data }) => setOwnEntries((data as OwnEntry[]) || []));
+      .then(({ data }) => {
+        if (run === latestLoad.current) setOwnEntries((data as OwnEntry[]) || []);
+      });
 
     const { data: shiftData } = await supabase
       .from("shifts")
@@ -92,6 +92,7 @@ export function Stunden({ employee }: { employee: Employee }) {
       .lte("date", toDateStr(period.end))
       .order("date")
       .order("start_time");
+    if (run !== latestLoad.current) return;
     const list = (shiftData as Shift[]) || [];
     setShifts(list);
 
@@ -107,6 +108,7 @@ export function Stunden({ employee }: { employee: Employee }) {
         "shift_id",
         list.map((s) => s.id)
       );
+    if (run !== latestLoad.current) return;
     const map: Record<string, TimesheetEntry> = {};
     for (const e of (entryData as TimesheetEntry[]) || []) map[e.shift_id] = e;
     setEntries(map);
@@ -179,8 +181,8 @@ export function Stunden({ employee }: { employee: Employee }) {
     finishSaving(error);
     // Liegt das Datum in einem anderen Abrechnungszeitraum, dorthin wechseln —
     // sonst wäre der gerade gespeicherte Eintrag scheinbar verschwunden.
-    if (!error && (draft.date < toDateStr(period.start) || draft.date > toDateStr(period.end))) {
-      setRefDate(parseDateStr(draft.date));
+    if (!error && period && (draft.date < toDateStr(period.start) || draft.date > toDateStr(period.end))) {
+      billing.goTo(parseDateStr(draft.date));
     }
   }
 
@@ -284,27 +286,28 @@ export function Stunden({ employee }: { employee: Employee }) {
   return (
     <div>
       <div className="page-head">
-        <PeriodNav
-          title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
-          onPrev={() => setRefDate((d) => addMonths(d, -1))}
-          onNext={() => setRefDate((d) => addMonths(d, 1))}
-          onToday={() => setRefDate(new Date())}
-          todayLabel="Aktuell"
-        />
-        <p>
-          {fmtHours(totalHours)} Stunden eingetragen
-          {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} noch offen`}
-        </p>
+        <BillingPeriodNav billing={billing} />
+        {period && (
+          <p>
+            {fmtHours(totalHours)} Stunden eingetragen
+            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} noch offen`}
+          </p>
+        )}
       </div>
       <p className="hint">
         Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast. Ohne Eintrag zählt für die Lohnabrechnung
         vorerst die geplante Zeit.
       </p>
-      <button className="btn quiet" style={{ marginBottom: 20 }} onClick={() => startEditingOwn(null)}>
-        Zusätzliche Zeit eintragen
-      </button>
+      <div className="actions" style={{ marginBottom: 20 }}>
+        <button className="btn quiet" onClick={() => startEditingOwn(null)}>
+          Zeit eintragen
+        </button>
+        <button className="btn text" onClick={() => setHistoryOpen(true)} disabled={!period}>
+          Frühere Stunden
+        </button>
+      </div>
 
-      {items.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
+      {period && items.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
 
       {items.length > 0 && (
         <div className="fold list">
@@ -341,6 +344,20 @@ export function Stunden({ employee }: { employee: Employee }) {
             );
           })}
         </div>
+      )}
+
+      {historyOpen && billing.startDay !== null && (
+        <HoursHistory
+          employeeId={employee.id}
+          startDay={billing.startDay}
+          onSelect={(start) => {
+            billing.goTo(start);
+            setEditingId(null);
+            setHistoryOpen(false);
+            window.scrollTo(0, 0);
+          }}
+          onClose={() => setHistoryOpen(false)}
+        />
       )}
 
       {editingId === NEW && (

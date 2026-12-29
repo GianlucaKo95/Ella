@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { fetchAppSettings, supabase } from "../lib/supabase";
-import { addMonths, billingPeriod, formatDayMonth, hoursBetween, toDateStr } from "../lib/dates";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { supabase } from "../lib/supabase";
+import { hoursBetween, toDateStr } from "../lib/dates";
 import { downloadCsv } from "../lib/csv";
 import { fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
-import { PeriodNav } from "../components/ui";
+import { useBillingPeriod } from "../lib/useBillingPeriod";
+import { BillingPeriodNav } from "../components/ui";
 
 type ShiftRow = {
   id: string;
@@ -48,15 +49,15 @@ const netHours = (e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break
   hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
 
 export function AdminStundenzettel() {
-  const [billingStartDay, setBillingStartDay] = useState(1);
-  const [refDate, setRefDate] = useState(new Date());
+  const billing = useBillingPeriod();
+  const { period } = billing;
+  const latestLoad = useRef(0);
   const [employeeOptions, setEmployeeOptions] = useState<EmployeeOption[]>([]);
   const [employeeFilter, setEmployeeFilter] = useState<string>("");
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    fetchAppSettings().then((s) => setBillingStartDay(s.billing_period_start_day));
     supabase
       .from("employees")
       .select("id,name")
@@ -65,9 +66,10 @@ export function AdminStundenzettel() {
       .then(({ data }) => setEmployeeOptions((data as EmployeeOption[]) || []));
   }, []);
 
-  const period = useMemo(() => billingPeriod(refDate, billingStartDay), [refDate, billingStartDay]);
-
   async function load() {
+    if (!period) return;
+    // Beim schnellen Blättern zählt nur die zuletzt gestartete Abfrage.
+    const run = ++latestLoad.current;
     setLoading(true);
     let query = supabase
       .from("shifts")
@@ -130,6 +132,7 @@ export function AdminStundenzettel() {
     }
     const startOf = (r: Row) => r.date + (r.shift?.start_time ?? r.entry!.actual_start);
     built.sort((x, y) => startOf(x).localeCompare(startOf(y)));
+    if (run !== latestLoad.current) return;
     setRows(built);
     setLoading(false);
   }
@@ -158,6 +161,7 @@ export function AdminStundenzettel() {
   const ownHours = rows.filter((r) => !r.shift).reduce((sum, r) => sum + r.hours, 0);
 
   function exportCsv() {
+    if (!period) return;
     const header = ["Datum", "Mitarbeiter", "Schicht", "Geplant von", "Geplant bis", "Erfasst von", "Erfasst bis", "Pause (Min.)", "Stunden", "Bestätigt", "Notiz"];
     const body = rows.map((r) => [
       r.date,
@@ -179,18 +183,14 @@ export function AdminStundenzettel() {
   return (
     <div>
       <div className="page-head">
-        <PeriodNav
-          title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
-          onPrev={() => setRefDate((d) => addMonths(d, -1))}
-          onNext={() => setRefDate((d) => addMonths(d, 1))}
-          onToday={() => setRefDate(new Date())}
-          todayLabel="Aktuell"
-        />
-        <p>
-          {fmtHours(grandTotal)} Stunden gesamt
-          {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} nicht bestätigt`}
-          {ownHours > 0 && <span className="sub">davon {fmtHours(ownHours)} Stunden zusätzlich selbst eingetragen</span>}
-        </p>
+        <BillingPeriodNav billing={billing} />
+        {period && (
+          <p>
+            {fmtHours(grandTotal)} Stunden gesamt
+            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} nicht bestätigt`}
+            {ownHours > 0 && <span className="sub">davon {fmtHours(ownHours)} Stunden zusätzlich selbst eingetragen</span>}
+          </p>
+        )}
       </div>
 
       <div className="actions" style={{ flexWrap: "nowrap", marginBottom: 8 }}>
@@ -202,14 +202,14 @@ export function AdminStundenzettel() {
             </option>
           ))}
         </select>
-        <button className="btn" onClick={exportCsv} disabled={rows.length === 0}>
+        <button className="btn" onClick={exportCsv} disabled={rows.length === 0 || loading}>
           CSV exportieren
         </button>
       </div>
       <p className="hint">Nicht bestätigte Schichten zählen mit der geplanten Zeit und sind im Export markiert.</p>
 
       {loading && rows.length === 0 && <p className="soft">Lädt…</p>}
-      {!loading && rows.length === 0 && <p className="empty">Keine Stunden in diesem Zeitraum</p>}
+      {period && !loading && rows.length === 0 && <p className="empty">Keine Stunden in diesem Zeitraum</p>}
 
       {/* Summen zuerst: danach wird gesucht, die Einzelschichten sind der Beleg. */}
       {totalsByEmployee.length > 0 && (

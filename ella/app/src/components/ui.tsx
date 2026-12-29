@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { timeParts } from "../lib/dates";
+import { formatDayMonth, timeParts } from "../lib/dates";
+import type { useBillingPeriod } from "../lib/useBillingPeriod";
 import { IconChevronLeft, IconChevronRight, IconClose } from "./icons";
 
 const STRIPES = 15;
@@ -55,6 +56,38 @@ export function PeriodNav({
         <IconChevronRight />
       </button>
     </div>
+  );
+}
+
+// Kopf von "Stunden" und "Stundenzettel": immer der hinterlegte Abrechnungszeitraum.
+export function BillingPeriodNav({ billing }: { billing: ReturnType<typeof useBillingPeriod> }) {
+  const { period } = billing;
+  if (!period) {
+    return (
+      <>
+        <h1>Abrechnungszeitraum</h1>
+        {billing.failed ? (
+          <p className="alert" role="alert">
+            Der Abrechnungszeitraum konnte nicht geladen werden. Bitte lade die Seite neu.
+          </p>
+        ) : (
+          <p>Lädt…</p>
+        )}
+      </>
+    );
+  }
+  const [from, to] = [period.start.getFullYear(), period.end.getFullYear()];
+  return (
+    <>
+      <span className="sub">Abrechnungszeitraum {from === to ? to : `${from}/${to}`}</span>
+      <PeriodNav
+        title={`${formatDayMonth(period.start)}–${formatDayMonth(period.end)}`}
+        onPrev={billing.prev}
+        onNext={billing.next}
+        onToday={billing.current}
+        todayLabel="Aktuell"
+      />
+    </>
   );
 }
 

@@ -1,4 +1,4 @@
-import { DAY_NAMES, MONTH_NAMES, isoDayOfWeek, parseDateStr } from "./dates";
+import { DAY_NAMES, MONTH_NAMES, formatDayMonth, isoDayOfWeek, parseDateStr } from "./dates";
 
 // Einheitliche Anzeigeformate. Die Datenbank liefert Zeiten als "HH:MM:SS",
 // Daten als "YYYY-MM-DD" und Rollen als "kueche" — nichts davon soll je roh
@@ -27,6 +27,10 @@ export function fmtDayShort(value: string | Date): string {
   const d = asDate(value);
   return `${DAY_NAMES[isoDayOfWeek(d)].slice(0, 2)}, ${d.getDate()}.${d.getMonth() + 1}.`;
 }
+
+/** "15.12.–14.01.2027" */
+export const fmtPeriod = (p: { start: Date; end: Date }) =>
+  `${formatDayMonth(p.start)}–${formatDayMonth(p.end)}${p.end.getFullYear()}`;
 
 /** 62.5 -> "62,5", 5.25 -> "5,25", 5 -> "5" */
 export const fmtHours = (h: number) => h.toLocaleString("de-DE", { maximumFractionDigits: 2 });
