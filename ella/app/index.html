@@ -3,12 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#f3f5f4" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#131716" media="(prefers-color-scheme: dark)" />
-    <!-- Hintergrund schon vor dem Laden der App, sonst blitzt es im Dunkelmodus hell auf. -->
+    <meta name="theme-color" content="#f3f5f4" />
+    <!-- Hell/Dunkel schon vor dem Laden der App setzen, sonst blitzt es hell auf.
+         Gleiche Regel wie lib/theme.ts: eigene Wahl, sonst Einstellung des Geräts. -->
+    <script>
+      (function () {
+        var t;
+        try { t = localStorage.getItem("ella-theme"); } catch (e) {}
+        if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+        if (t === "dark") document.querySelector('meta[name="theme-color"]').content = "#131716";
+      })();
+    </script>
     <style>
       body { margin: 0; background: #f3f5f4; }
-      @media (prefers-color-scheme: dark) { body { background: #131716; } }
+      [data-theme="dark"] body { background: #131716; }
     </style>
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />

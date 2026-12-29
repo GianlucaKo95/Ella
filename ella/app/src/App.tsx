@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { supabase, fetchCurrentEmployee, type Employee } from "./lib/supabase";
 import { NotificationBell } from "./components/NotificationBell";
+import { ThemeToggle } from "./components/ThemeToggle";
 import { NavBar } from "./components/NavBar";
 import { Avatar } from "./components/Avatar";
 import { Brand } from "./components/ui";
@@ -61,6 +62,7 @@ export default function App() {
         <header className="brand-header">
           <Brand />
           <div className="who">
+            <ThemeToggle />
             <NotificationBell employee={employee} />
             <Link className="avatar-link" to="/profil" aria-label={`Profil von ${employee.name}`}>
               <Avatar name={employee.name} avatarUrl={employee.avatar_url} />

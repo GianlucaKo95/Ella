@@ -34,42 +34,41 @@
   --alert-soft: #f8e6de;
   --alert-ink: #ffffff;
   --ease: cubic-bezier(0.2, 0, 0, 1);
-  color-scheme: light dark;
+  color-scheme: light;
   font-family: "Mulish", system-ui, sans-serif;
   font-size: 16px;
 }
 
-/* Dunkelmodus, folgt der Einstellung des Geräts. Tiefe entsteht über hellere
-   Flächen, nicht über Schatten. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #131716;
-    --surface: #1c2220;
-    --sunken: #272e2c;
-    --raised: #3b4542;
-    --line: rgba(230, 240, 236, 0.12);
-    --field-line: rgba(230, 240, 236, 0.24);
-    --ink: #e8edeb;
-    --ink-soft: #a3afab;
-    --placeholder: #8b9793;
-    --faint: #66716e;
-    --dash: #7b8783;
-    --accent: #2f7a5c;
-    --accent-hover: #276a4f;
-    --accent-text: #82c4a7;
-    --accent-strong: #a6d9c3;
-    --tint: #24352f;
-    --early: #30493f;
-    --awning-light: #e8edeb;
-    --bake: #f0cb8c;
-    --bake-soft: #40321a;
-    --alert: #f2a58b;
-    --alert-soft: #45281e;
-    --alert-ink: #2b1009;
-    --backdrop: rgba(0, 0, 0, 0.6);
-    --shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a3afab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
-  }
+/* Dunkelmodus: data-theme setzen index.html (vor dem ersten Bild) und
+   lib/theme.ts. Tiefe entsteht über hellere Flächen, nicht über Schatten. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #131716;
+  --surface: #1c2220;
+  --sunken: #272e2c;
+  --raised: #3b4542;
+  --line: rgba(230, 240, 236, 0.12);
+  --field-line: rgba(230, 240, 236, 0.24);
+  --ink: #e8edeb;
+  --ink-soft: #a3afab;
+  --placeholder: #8b9793;
+  --faint: #66716e;
+  --dash: #7b8783;
+  --accent: #2f7a5c;
+  --accent-hover: #276a4f;
+  --accent-text: #82c4a7;
+  --accent-strong: #a6d9c3;
+  --tint: #24352f;
+  --early: #30493f;
+  --awning-light: #e8edeb;
+  --bake: #f0cb8c;
+  --bake-soft: #40321a;
+  --alert: #f2a58b;
+  --alert-soft: #45281e;
+  --alert-ink: #2b1009;
+  --backdrop: rgba(0, 0, 0, 0.6);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a3afab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
 }
 
 * { box-sizing: border-box; }
@@ -163,16 +162,16 @@ button, a { -webkit-tap-highlight-color: transparent; }
   text-align: center;
   transition: background-color 120ms var(--ease), transform 120ms var(--ease);
 }
-.btn:hover { background: var(--accent-hover); }
+@media (hover: hover) { .btn:hover { background: var(--accent-hover); } }
 .btn:active { transform: scale(0.98); }
 .btn.quiet { background: var(--tint); color: var(--accent-strong); }
-.btn.quiet:hover { background: var(--early); }
+@media (hover: hover) { .btn.quiet:hover { background: var(--early); } }
 .btn.text { background: transparent; color: var(--accent-strong); padding: 8px 12px; }
-.btn.text:hover { background: var(--tint); }
+@media (hover: hover) { .btn.text:hover { background: var(--tint); } }
 .btn.danger { color: var(--alert); }
-.btn.danger:hover { background: var(--alert-soft); }
+@media (hover: hover) { .btn.danger:hover { background: var(--alert-soft); } }
 .btn.destructive { background: var(--alert); color: var(--alert-ink); }
-.btn.destructive:hover { background: var(--alert); filter: brightness(0.92); }
+@media (hover: hover) { .btn.destructive:hover { background: var(--alert); filter: brightness(0.92); } }
 .btn.full { width: 100%; }
 .btn:disabled { background: var(--sunken); color: var(--ink-soft); cursor: not-allowed; transform: none; }
 .btn.text:disabled { background: transparent; }
@@ -193,7 +192,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   color: var(--ink-soft);
   transition: background-color 120ms var(--ease);
 }
-.icon-btn:hover { background: var(--sunken); }
+@media (hover: hover) { .icon-btn:hover { background: var(--sunken); } }
 .icon-btn svg { width: 20px; height: 20px; }
 .icon-btn.on { color: var(--accent-text); }
 .icon-btn.on svg { fill: currentColor; }
