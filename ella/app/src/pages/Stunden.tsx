@@ -297,8 +297,8 @@ export function Stunden({ employee }: { employee: Employee }) {
       </div>
       <p className="hint">
         {locked
-          ? "Dieser Zeitraum ist abgeschlossen und lässt sich nicht mehr ändern. Für nicht bestätigte Schichten zählt die geplante Zeit."
-          : "Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast, spätestens am letzten Tag des Zeitraums. Ohne Eintrag zählt für die Lohnabrechnung die geplante Zeit."}
+          ? "Dieser Zeitraum ist abgeschlossen und lässt sich nicht mehr ändern. Nicht bestätigte Schichten zählen mit 0 Stunden."
+          : "Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast, spätestens am letzten Tag des Zeitraums. Ohne Eintrag zählt die Schicht mit 0 Stunden."}
       </p>
       <div className="actions" style={{ marginBottom: 20 }}>
         {isCurrent && (
@@ -330,7 +330,10 @@ export function Stunden({ employee }: { employee: Employee }) {
                 {entry ? (
                   <span className="end">{fmtHours(entryHours(entry))} Std.</span>
                 ) : locked ? (
-                  <span className="end small">nicht bestätigt</span>
+                  <span className="end">
+                    0 Std.
+                    <span className="sub">nicht bestätigt</span>
+                  </span>
                 ) : (
                   <span className="end strong alert">Bestätigen</span>
                 )}

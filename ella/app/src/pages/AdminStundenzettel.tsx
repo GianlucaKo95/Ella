@@ -41,7 +41,7 @@ type Row = {
   name: string;
   shift: ShiftRow | null; // null = selbst eingetragen
   entry: Omit<TimesheetEntry, "shift_id"> | null;
-  hours: number; // erfasst falls vorhanden, sonst geplant (Schätzung)
+  hours: number; // nur Eingetragenes zählt, ohne Bestätigung 0
   confirmed: boolean;
 };
 
@@ -78,6 +78,8 @@ export function AdminStundenzettel() {
       .not("employee_id", "is", null)
       .gte("date", toDateStr(period.start))
       .lte("date", toDateStr(period.end))
+      // Künftige Schichten kann noch niemand bestätigt haben.
+      .lte("date", toDateStr(new Date()))
       .order("date")
       .order("start_time");
     if (employeeFilter) query = query.eq("employee_id", employeeFilter);
@@ -114,7 +116,7 @@ export function AdminStundenzettel() {
         name: shift.employees?.name ?? "–",
         shift,
         entry,
-        hours: entry ? netHours(entry) : hoursBetween(shift.start_time, shift.end_time),
+        hours: entry ? netHours(entry) : 0,
         confirmed: !!entry
       };
     });
@@ -173,7 +175,7 @@ export function AdminStundenzettel() {
       r.entry ? r.entry.actual_end.slice(0, 5) : "",
       r.entry ? r.entry.break_minutes : "",
       r.hours.toFixed(2).replace(".", ","),
-      !r.shift ? "selbst eingetragen" : r.confirmed ? "ja" : "nein (geplante Zeit geschätzt)",
+      !r.shift ? "selbst eingetragen" : r.confirmed ? "ja" : "nein",
       r.entry?.note ?? ""
     ]);
     const filename = `stundenzettel_${toDateStr(period.start)}_bis_${toDateStr(period.end)}${employeeFilter ? "_" + (employeeOptions.find((e) => e.id === employeeFilter)?.name ?? "") : ""}.csv`;
@@ -206,7 +208,7 @@ export function AdminStundenzettel() {
           CSV exportieren
         </button>
       </div>
-      <p className="hint">Nicht bestätigte Schichten zählen mit der geplanten Zeit und sind im Export markiert.</p>
+      <p className="hint">Nicht bestätigte Schichten zählen mit 0 Stunden und sind im Export markiert.</p>
 
       {loading && rows.length === 0 && <p className="soft">Lädt…</p>}
       {period && !loading && rows.length === 0 && <p className="empty">Keine Stunden in diesem Zeitraum</p>}
