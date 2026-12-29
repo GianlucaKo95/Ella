@@ -9,12 +9,14 @@ import { IconCalendar, IconChevronLeft, IconChevronRight } from "./icons";
 export function DatePicker({
   label,
   value,
+  min,
   max,
   marked,
   onChange
 }: {
   label: string;
   value: string;
+  min: string;
   max: string;
   marked?: Set<string>; // Tage mit Punkt, z. B. geplante Schichten
   onChange: (date: string) => void;
@@ -41,7 +43,7 @@ export function DatePicker({
         <div className="date-panel">
           <div className="period">
             <h3 className="grow">{monthLabel(month)}</h3>
-            <button type="button" className="icon-btn" aria-label="Voriger Monat" onClick={() => setMonth(addMonths(month, -1))}>
+            <button type="button" className="icon-btn" aria-label="Voriger Monat" disabled={toDateStr(month) <= min} onClick={() => setMonth(addMonths(month, -1))}>
               <IconChevronLeft />
             </button>
             <button
@@ -69,7 +71,7 @@ export function DatePicker({
                   type="button"
                   key={dateStr}
                   className={classes.filter(Boolean).join(" ")}
-                  disabled={dateStr > max}
+                  disabled={dateStr < min || dateStr > max}
                   aria-pressed={dateStr === value}
                   aria-label={`${fmtDayLong(d)}${marked?.has(dateStr) ? ", geplante Schicht" : ""}`}
                   onClick={() => {

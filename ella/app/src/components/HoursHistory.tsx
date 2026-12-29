@@ -82,7 +82,7 @@ export function HoursHistory({
             <span className="grow">
               {fmtPeriod(p)}
               {p.open > 0 && (
-                <span className="sub alert">
+                <span className={toDateStr(p.end) < toDateStr(new Date()) ? "sub" : "sub alert"}>
                   {p.open} {p.open === 1 ? "Schicht" : "Schichten"} nicht bestätigt
                 </span>
               )}

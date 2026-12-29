@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, type Employee } from "../lib/supabase";
 import {
+  billingPeriod,
   hoursBetween,
-  parseDateStr,
   toDateStr
 } from "../lib/dates";
 import { fmtDayShort, fmtHours, fmtRange, joinNames, typeLabel } from "../lib/format";
@@ -50,6 +50,11 @@ export function Stunden({ employee }: { employee: Employee }) {
   const todayStr = toDateStr(new Date());
   const billing = useBillingPeriod();
   const { period } = billing;
+  // Vergangene Zeiträume sind abgerechnet und nur noch lesbar (Migration 0040
+  // erzwingt dasselbe in der Datenbank).
+  const locked = !!period && toDateStr(period.end) < todayStr;
+  const isCurrent = !!period && !locked && toDateStr(period.start) <= todayStr;
+  const currentStart = billing.startDay === null ? todayStr : toDateStr(billingPeriod(new Date(), billing.startDay).start);
   const latestLoad = useRef(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shifts, setShifts] = useState<Shift[]>([]);
@@ -179,11 +184,6 @@ export function Stunden({ employee }: { employee: Employee }) {
         ? await supabase.from("timesheet_entries").insert(values)
         : await supabase.from("timesheet_entries").update(values).eq("id", editingId!);
     finishSaving(error);
-    // Liegt das Datum in einem anderen Abrechnungszeitraum, dorthin wechseln —
-    // sonst wäre der gerade gespeicherte Eintrag scheinbar verschwunden.
-    if (!error && period && (draft.date < toDateStr(period.start) || draft.date > toDateStr(period.end))) {
-      billing.goTo(parseDateStr(draft.date));
-    }
   }
 
   async function deleteOwnEntry(entry: OwnEntry) {
@@ -224,6 +224,7 @@ export function Stunden({ employee }: { employee: Employee }) {
           <DatePicker
             label="Datum"
             value={draft.date}
+            min={currentStart}
             max={todayStr}
             marked={new Set(shifts.map((s) => s.date))}
             onChange={(date) => setDraft((d) => ({ ...d, date }))}
@@ -290,19 +291,22 @@ export function Stunden({ employee }: { employee: Employee }) {
         {period && (
           <p>
             {fmtHours(totalHours)} Stunden eingetragen
-            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} noch offen`}
+            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} ${locked ? "nicht bestätigt" : "noch offen"}`}
           </p>
         )}
       </div>
       <p className="hint">
-        Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast. Ohne Eintrag zählt für die Lohnabrechnung
-        vorerst die geplante Zeit.
+        {locked
+          ? "Dieser Zeitraum ist abgeschlossen und lässt sich nicht mehr ändern. Für nicht bestätigte Schichten zählt die geplante Zeit."
+          : "Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast, spätestens am letzten Tag des Zeitraums. Ohne Eintrag zählt für die Lohnabrechnung die geplante Zeit."}
       </p>
       <div className="actions" style={{ marginBottom: 20 }}>
-        <button className="btn quiet" onClick={() => startEditingOwn(null)}>
-          Zeit eintragen
-        </button>
-        <button className="btn text" onClick={() => setHistoryOpen(true)} disabled={!period}>
+        {isCurrent && (
+          <button className="btn quiet" onClick={() => startEditingOwn(null)}>
+            Zeit eintragen
+          </button>
+        )}
+        <button className={isCurrent ? "btn text" : "btn quiet"} onClick={() => setHistoryOpen(true)} disabled={!period}>
           Frühere Stunden
         </button>
       </div>
@@ -314,6 +318,31 @@ export function Stunden({ employee }: { employee: Employee }) {
           {items.map(({ key, shift, own }) => {
             const entry = shift ? entries[shift.id] : own;
             const editing = editingId === key;
+            const content = (
+              <>
+                <span className="grow">
+                  {shift ? `${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
+                  <span className="sub">
+                    {entry ? entrySummary(entry) : `geplant ${fmtRange(shift!.start_time, shift!.end_time)}`}
+                  </span>
+                  {entry?.note && <span className="sub">{entry.note}</span>}
+                </span>
+                {entry ? (
+                  <span className="end">{fmtHours(entryHours(entry))} Std.</span>
+                ) : locked ? (
+                  <span className="end small">nicht bestätigt</span>
+                ) : (
+                  <span className="end strong alert">Bestätigen</span>
+                )}
+              </>
+            );
+            if (locked) {
+              return (
+                <div className="row" key={key}>
+                  {content}
+                </div>
+              );
+            }
             return (
               <div key={key}>
                 <button
@@ -321,18 +350,7 @@ export function Stunden({ employee }: { employee: Employee }) {
                   aria-expanded={editing}
                   onClick={() => (editing ? setEditingId(null) : shift ? startEditing(shift) : startEditingOwn(own))}
                 >
-                  <span className="grow">
-                    {shift ? `${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
-                    <span className="sub">
-                      {entry ? entrySummary(entry) : `geplant ${fmtRange(shift!.start_time, shift!.end_time)}`}
-                    </span>
-                    {entry?.note && <span className="sub">{entry.note}</span>}
-                  </span>
-                  {entry ? (
-                    <span className="end">{fmtHours(entryHours(entry))} Std.</span>
-                  ) : (
-                    <span className="end strong alert">Bestätigen</span>
-                  )}
+                  {content}
                   <IconChevronDown />
                 </button>
                 {editing && (
