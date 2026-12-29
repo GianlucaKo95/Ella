@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { supabase, notifyEmployees, notifyAdmins, uploadAnnouncementImage, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import { toDateStr, addDays, addMonths, monthLabel, monthStartOf, parseDateStr, toMonthStr } from "../lib/dates";
@@ -12,6 +12,7 @@ import {
   shiftLabel,
   typeLabel
 } from "../lib/format";
+import { dayLabel, groupShifts, plannedEnd, plannedStart } from "../lib/workDays";
 import { Avatar } from "../components/Avatar";
 import { Awning, Sheet } from "../components/ui";
 import { SwapPicker } from "../components/SwapPicker";
@@ -26,6 +27,11 @@ type ShiftRow = {
   start_time: string;
   end_time: string;
 };
+// Früh und Spät am selben Tag sind auf Home nur ein Eintrag "Ganztags".
+const isFullDay = (group: ShiftRow[]) => new Set(group.map((s) => s.shift_type)).size > 1;
+const groupLabel = (group: ShiftRow[]) => (isFullDay(group) ? "Ganztags" : shiftLabel(group[0].shift_type, group[0].role_tag));
+const groupRange = (group: ShiftRow[]) => fmtRange(plannedStart(group), plannedEnd(group));
+
 type TodayShiftRow = ShiftRow & {
   employee_id: string | null;
   employees: { name: string; avatar_url: string | null } | null;
@@ -103,6 +109,8 @@ export function Home({ employee }: { employee: Employee }) {
   const [weekSwapColleaguesLoading, setWeekSwapColleaguesLoading] = useState(false);
   const [sickReportFor, setSickReportFor] = useState<string | null>(null);
   const [sickReason, setSickReason] = useState("");
+  // Bei Ganztags wählbar: ID einer der beiden Schichten, leer = ganzer Tag.
+  const [sickPart, setSickPart] = useState("");
   const [sickSubmitting, setSickSubmitting] = useState(false);
   // Feedback: "Der ich kann übernehmen Button soll auch zusätzlich hier
   // direkt im Dashboard zu sehen sein wenn es um die Schicht heute geht" —
@@ -291,19 +299,26 @@ export function Home({ employee }: { employee: Employee }) {
   // Nächste eigene Schicht, die noch nicht vorbei ist (heute oder in den
   // kommenden 6 Tagen).
   const nowTime = new Date().toTimeString().slice(0, 5);
-  const nextShift = shifts.find((s) => s.date > today || s.end_time.slice(0, 5) > nowTime) ?? null;
+  const notOver = (s: ShiftRow) => s.date > today || s.end_time.slice(0, 5) > nowTime;
+  // Offene Schichten bleiben einzeln, jede kann jemand anderes übernehmen.
+  const todayGroups = [
+    ...groupShifts(todayShifts.filter((s) => s.employee_id !== null)),
+    ...todayShifts.filter((s) => s.employee_id === null).map((s) => [s])
+  ].sort((a, b) => a[0].start_time.localeCompare(b[0].start_time));
+  const nextShift = shifts.find(notOver) ?? null;
+  const nextGroup = nextShift ? groupShifts(shifts.filter((s) => s.date === nextShift.date))[0] : null;
 
   useEffect(() => {
     setNextMates([]);
-    if (!nextShift) return;
+    if (!nextShift || !nextGroup) return;
     let cancelled = false;
     supabase
       .from("shifts")
       .select("start_time,end_time,employee_id,employees!employee_id(name)")
       .eq("date", nextShift.date)
       .eq("status", "published")
-      .lt("start_time", nextShift.end_time)
-      .gt("end_time", nextShift.start_time)
+      .lt("start_time", plannedEnd(nextGroup))
+      .gt("end_time", plannedStart(nextGroup))
       .order("start_time")
       .then(({ data }) => {
         if (cancelled) return;
@@ -316,7 +331,7 @@ export function Home({ employee }: { employee: Employee }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextShift?.id, employee.id]);
+  }, [nextShift?.id, nextGroup?.length, employee.id]);
 
   useEffect(() => {
     load();
@@ -412,26 +427,39 @@ export function Home({ employee }: { employee: Employee }) {
     }
   }
 
-  async function reportSickness(shiftId: string, date: string, shiftType: "frueh" | "spaet") {
+  async function reportSickness(parts: ShiftRow[]) {
     const reason = sickReason.trim();
     if (!reason) return;
     setSickSubmitting(true);
-    const { error } = await supabase.rpc("report_shift_absence", { target_shift_id: shiftId, reason });
-    if (!error) {
+    const cancelled: ShiftRow[] = [];
+    let failure: unknown = null;
+    for (const part of parts) {
+      const { error } = await supabase.rpc("report_shift_absence", { target_shift_id: part.id, reason });
+      if (error) {
+        failure = error;
+        break;
+      }
+      cancelled.push(part);
+    }
+    if (cancelled.length > 0) {
       // Feedback: "sollen alle und nicht nur die Admin Rolle eine Push
       // Benachrichtigung bekommen. Die Schicht wird dann ja als leer
       // angezeigt. Dort soll dann ein Button hin..." — Link springt direkt
       // zum Tag im Kalender, wo der "Ich kann übernehmen"-Button sitzt.
+      const { date } = cancelled[0];
       await notifyAdmins(
         "shift_cancelled",
-        `${employee.name} hat eine Schicht abgesagt (${pushLabel(date, shiftType)}): ${reason}`,
+        `${employee.name} hat ${cancelled.length > 1 ? "den ganzen Tag" : "eine Schicht"} abgesagt (${fmtDayShort(date)} ${dayLabel(cancelled)}): ${reason}`,
         `/kalender?date=${date}`
       );
+      load();
+    }
+    if (failure) {
+      const done = cancelled.map((c) => `${typeLabel(c.shift_type)} ist abgesagt, der Rest nicht`).join("");
+      fail(done || "Die Absage ist nicht angekommen", failure);
+    } else {
       setSickReportFor(null);
       setSickReason("");
-      load();
-    } else {
-      fail("Die Absage ist nicht angekommen", error);
     }
     setSickSubmitting(false);
   }
@@ -508,10 +536,16 @@ export function Home({ employee }: { employee: Employee }) {
     load();
   }
 
-  // Aktionen zu einer eigenen Schicht: auf der Schichtkarte direkt sichtbar,
-  // in "Meine Woche" nach Antippen der Zeile.
-  function shiftActions(s: ShiftRow) {
-    if (swapRequestedShiftIds.has(s.id)) return <p className="hint">Tauschanfrage gestellt, wartet auf Antwort</p>;
+  // Aktionen zu einem eigenen Tag: auf der Schichtkarte direkt sichtbar, in
+  // "Meine Woche" nach Antippen der Zeile. Ganztags wird nur im Kalender
+  // getauscht, dort stehen Früh und Spät einzeln.
+  function shiftActions(group: ShiftRow[]) {
+    const [s] = group;
+    const fullDay = isFullDay(group);
+    const requested = group.some((g) => swapRequestedShiftIds.has(g.id));
+    // Vergangene oder schon zum Tausch angebotene Teile lassen sich nicht mehr absagen.
+    const cancellable = group.filter((g) => notOver(g) && !swapRequestedShiftIds.has(g.id));
+    if (requested && !fullDay) return <p className="hint">Tauschanfrage gestellt, wartet auf Antwort</p>;
     if (weekSwapPickerFor === s.id) {
       return (
         <SwapPicker
@@ -524,20 +558,30 @@ export function Home({ employee }: { employee: Employee }) {
         />
       );
     }
-    if (sickReportFor === s.id) {
+    if (sickReportFor === s.id && cancellable.length > 0) {
+      const parts = sickPart ? cancellable.filter((g) => g.id === sickPart) : cancellable;
       return (
         <div className="form">
+          {cancellable.length > 1 && (
+            <label className="field">
+              <span className="label">Was sagst du ab?</span>
+              <select value={sickPart} onChange={(e) => setSickPart(e.target.value)}>
+                <option value="">Ganzer Tag</option>
+                {cancellable.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    Nur {typeLabel(g.shift_type)}, {fmtRange(g.start_time, g.end_time)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="field" style={{ marginBottom: 8 }}>
             <span className="label">Warum kannst du nicht? (Pflichtfeld)</span>
             <textarea rows={2} placeholder="z. B. krank" value={sickReason} onChange={(e) => setSickReason(e.target.value)} />
           </label>
           <div className="actions">
-            <button
-              className="btn"
-              disabled={!sickReason.trim() || sickSubmitting}
-              onClick={() => reportSickness(s.id, s.date, s.shift_type)}
-            >
-              Schicht absagen
+            <button className="btn" disabled={!sickReason.trim() || sickSubmitting} onClick={() => reportSickness(parts)}>
+              {parts.length > 1 ? "Ganzen Tag absagen" : fullDay ? `${typeLabel(parts[0].shift_type)}schicht absagen` : "Schicht absagen"}
             </button>
             <button
               className="btn text"
@@ -554,18 +598,27 @@ export function Home({ employee }: { employee: Employee }) {
     }
     return (
       <>
-        <button className="btn quiet" onClick={() => openWeekSwapPicker(s.id, s.date, s.start_time, s.end_time)}>
-          Tauschen
-        </button>
-        <button
-          className="btn text"
-          onClick={() => {
-            setSickReason("");
-            setSickReportFor(s.id);
-          }}
-        >
-          Absagen
-        </button>
+        {fullDay ? (
+          <Link className="btn quiet" to={`/kalender?date=${s.date}`}>
+            Im Kalender tauschen
+          </Link>
+        ) : (
+          <button className="btn quiet" onClick={() => openWeekSwapPicker(s.id, s.date, s.start_time, s.end_time)}>
+            Tauschen
+          </button>
+        )}
+        {cancellable.length > 0 && (
+          <button
+            className="btn text"
+            onClick={() => {
+              setSickReason("");
+              setSickPart("");
+              setSickReportFor(s.id);
+            }}
+          >
+            Absagen
+          </button>
+        )}
       </>
     );
   }
@@ -596,18 +649,22 @@ export function Home({ employee }: { employee: Employee }) {
           <div className="sign-body">
             {!loaded ? (
               <span className="soft">Lädt…</span>
-            ) : nextShift ? (
+            ) : nextGroup ? (
               <>
                 <span className="soft">
-                  {nextShift.date === today ? "Deine Schicht heute" : "Deine nächste Schicht"}
+                  {nextGroup[0].date === today ? "Deine Schicht heute" : "Deine nächste Schicht"}
                 </span>
-                <div className="sign-time">{fmtRange(nextShift.start_time, nextShift.end_time)}</div>
-                <div className="strong">{fmtDayLong(nextShift.date)}</div>
+                <div className="sign-time">{groupRange(nextGroup)}</div>
+                <div className="strong">{fmtDayLong(nextGroup[0].date)}</div>
                 <div>
-                  {nextShift.role_tag ? roleLabel(nextShift.role_tag) : `${typeLabel(nextShift.shift_type)}schicht`}
+                  {isFullDay(nextGroup)
+                    ? "Ganztags"
+                    : nextGroup[0].role_tag
+                      ? roleLabel(nextGroup[0].role_tag)
+                      : `${typeLabel(nextGroup[0].shift_type)}schicht`}
                   {nextMates.length > 0 && <span className="soft"> mit {joinNames(nextMates)}</span>}
                 </div>
-                <div className="actions">{shiftActions(nextShift)}</div>
+                <div className="actions">{shiftActions(nextGroup)}</div>
               </>
             ) : (
               <>
@@ -642,8 +699,9 @@ export function Home({ employee }: { employee: Employee }) {
         <h2>Heute im Dienst</h2>
         {loaded && todayShifts.length === 0 && <p className="empty">Heute ist niemand eingeteilt</p>}
         <div className="list">
-          {todayShifts.map((s) =>
-            s.employee_id === null ? (
+          {todayGroups.map((group) => {
+            const [s] = group;
+            return s.employee_id === null ? (
               <div className="row" key={s.id}>
                 <span className="grow">
                   <span className="strong alert">Noch offen</span>
@@ -668,12 +726,12 @@ export function Home({ employee }: { employee: Employee }) {
                 <Avatar name={s.employees?.name ?? "?"} avatarUrl={s.employees?.avatar_url} />
                 <span className="grow">
                   {s.employee_id === employee.id ? <span className="strong">Du</span> : s.employees?.name ?? "–"}
-                  <span className="sub">{shiftLabel(s.shift_type, s.role_tag)}</span>
+                  <span className="sub">{groupLabel(group)}</span>
                 </span>
-                <span className="end">{fmtRange(s.start_time, s.end_time)}</span>
+                <span className="end">{groupRange(group)}</span>
               </div>
-            )
-          )}
+            );
+          })}
         </div>
       </section>
 
@@ -714,8 +772,8 @@ export function Home({ employee }: { employee: Employee }) {
         <h2>Meine Woche</h2>
         <div className="list">
           {weekDays.map((d) => {
-            const dayShifts = shifts.filter((s) => s.date === d);
-            if (dayShifts.length === 0) {
+            const [group] = groupShifts(shifts.filter((s) => s.date === d));
+            if (!group) {
               return (
                 <div className="row" key={d}>
                   <span className="day">{fmtDayShort(d)}</span>
@@ -723,37 +781,35 @@ export function Home({ employee }: { employee: Employee }) {
                 </div>
               );
             }
-            return dayShifts.map((s) => {
-              const content = (
-                <>
-                  <span className="day">{fmtDayShort(s.date)}</span>
-                  <span className="grow strong">{shiftLabel(s.shift_type, s.role_tag)}</span>
-                  <span className="end">{fmtRange(s.start_time, s.end_time)}</span>
-                </>
-              );
-              // Die nächste Schicht trägt ihre Aktionen schon oben auf der Karte.
-              if (s.id === nextShift?.id) {
-                return (
-                  <div className="row" key={s.id}>
-                    {content}
-                  </div>
-                );
-              }
-              const open = openWeekShift === s.id;
+            const content = (
+              <>
+                <span className="day">{fmtDayShort(d)}</span>
+                <span className="grow strong">{groupLabel(group)}</span>
+                <span className="end">{groupRange(group)}</span>
+              </>
+            );
+            // Der nächste Dienst trägt seine Aktionen schon oben auf der Karte.
+            if (d === nextShift?.date) {
               return (
-                <div key={s.id}>
-                  <button className="row" aria-expanded={open} onClick={() => setOpenWeekShift(open ? null : s.id)}>
-                    {content}
-                    <IconChevronDown />
-                  </button>
-                  {open && (
-                    <div className="row-detail">
-                      <div className="actions">{shiftActions(s)}</div>
-                    </div>
-                  )}
+                <div className="row" key={d}>
+                  {content}
                 </div>
               );
-            });
+            }
+            const open = openWeekShift === d;
+            return (
+              <div key={d}>
+                <button className="row" aria-expanded={open} onClick={() => setOpenWeekShift(open ? null : d)}>
+                  {content}
+                  <IconChevronDown />
+                </button>
+                {open && (
+                  <div className="row-detail">
+                    <div className="actions">{shiftActions(group)}</div>
+                  </div>
+                )}
+              </div>
+            );
           })}
         </div>
       </section>
