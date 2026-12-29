@@ -231,7 +231,8 @@ export type AppNotification = {
     | "availability_submitted"
     | "reminder"
     | "shift_cancelled"
-    | "shift_claim_submitted";
+    | "shift_claim_submitted"
+    | "timesheet_reminder";
   body: string;
   sent_at: string;
   read_at: string | null;

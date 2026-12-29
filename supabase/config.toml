@@ -19,3 +19,6 @@ verify_jwt = false
 
 [functions.send-push]
 verify_jwt = false
+
+[functions.remind-timesheets]
+verify_jwt = false

@@ -35,13 +35,15 @@ docs/
    supabase db push
    ```
 2. **Edge Functions** deployen (`supabase/config.toml` setzt `verify_jwt = false` für
-   alle vier — sonst kann die Supabase-Plattform-JWT-Prüfung den Browser-CORS-Preflight
+   alle — sonst kann die Supabase-Plattform-JWT-Prüfung den Browser-CORS-Preflight
    blockieren, siehe docs/ARCHITECTURE.md §12):
    ```
    supabase functions deploy ics-feed
    supabase functions deploy set-password
    supabase functions deploy reset-password
    supabase functions deploy delete-employee
+   supabase functions deploy send-push
+   supabase functions deploy remind-timesheets
    ```
 3. Ersten Admin-Mitarbeiter anlegen: einen Eintrag in der Tabelle `employees` mit
    `role = 'admin'` erstellen (Name reicht, `auth_user_id` wird beim ersten Login mit
@@ -50,6 +52,21 @@ docs/
    Repositories) hinzufügen, "Ella" installieren, `supabase_url` und `supabase_anon_key`
    in den Addon-Optionen eintragen, starten. Der Supervisor zieht dabei standardmäßig das
    von GitHub Actions gebaute Image (siehe unten) statt lokal zu bauen.
+
+## Erinnerung an offene Stunden
+
+Einmalig im SQL-Editor ausführen, `<projekt-ref>` ersetzen. Ruft täglich um 18:00 UTC (19 bzw.
+20 Uhr) die Function `remind-timesheets` auf; ob jemand erinnert wird, entscheidet die Datenbank
+(zwei Tage vor Ende des Abrechnungszeitraums und am letzten Tag).
+
+```sql
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+select cron.schedule(
+  'ella-stunden-erinnerung', '0 18 * * *',
+  $$select net.http_post(url := 'https://<projekt-ref>.supabase.co/functions/v1/remind-timesheets', body := '{}'::jsonb)$$
+);
+```
 
 ## Netzwerk: eigener Port statt Ingress
 
