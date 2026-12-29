@@ -450,6 +450,53 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
 .plain { list-style: none; margin: 0; padding: 0; }
 .pre { white-space: pre-wrap; }
 
+/* ---- Datumsauswahl ---- */
+.date-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid rgba(28, 39, 37, 0.2);
+  border-radius: 10px;
+  background: var(--surface);
+  text-align: left;
+}
+.date-field svg { width: 20px; height: 20px; color: var(--ink-soft); }
+.date-field[aria-expanded="true"] { border-color: var(--accent); }
+.date-panel { margin-top: 8px; padding: 4px 8px 8px; border: 1px solid var(--line); border-radius: 14px; }
+.date-panel .period { padding-left: 8px; }
+.date-panel .period .icon-btn:last-child { margin-right: 0; }
+.date-panel .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.date-grid { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; }
+.date-grid button {
+  position: relative;
+  width: 100%;
+  max-width: 48px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-weight: 500;
+}
+.date-grid button:not(:disabled):hover { background: var(--tint); }
+.date-grid button.today { color: var(--accent); font-weight: 600; }
+.date-grid button.on, .date-grid button.on:hover { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.date-grid button.marked::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 2px);
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.date-grid button:disabled { color: #a9b3b0; cursor: not-allowed; }
+
 /* Sehr schmale Handys */
 @media (max-width: 379px) {
   .app-shell { padding-left: 12px; padding-right: 12px; }

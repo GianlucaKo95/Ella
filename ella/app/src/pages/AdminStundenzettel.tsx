@@ -23,14 +23,29 @@ type TimesheetEntry = {
   note: string | null;
 };
 
+// Selbst eingetragene Zeit ohne geplante Schicht (Migration 0039).
+type OwnEntry = Omit<TimesheetEntry, "shift_id"> & {
+  id: string;
+  date: string;
+  employee_id: string;
+  employees: { name: string } | null;
+};
+
 type EmployeeOption = { id: string; name: string };
 
 type Row = {
-  shift: ShiftRow;
-  entry: TimesheetEntry | null;
+  key: string;
+  date: string;
+  employeeId: string;
+  name: string;
+  shift: ShiftRow | null; // null = selbst eingetragen
+  entry: Omit<TimesheetEntry, "shift_id"> | null;
   hours: number; // erfasst falls vorhanden, sonst geplant (Schätzung)
   confirmed: boolean;
 };
+
+const netHours = (e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">) =>
+  hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
 
 export function AdminStundenzettel() {
   const [billingStartDay, setBillingStartDay] = useState(1);
@@ -79,13 +94,42 @@ export function AdminStundenzettel() {
       for (const e of (entryData as TimesheetEntry[]) || []) entryMap[e.shift_id] = e;
     }
 
+    let ownQuery = supabase
+      .from("timesheet_entries")
+      .select("id,date,employee_id,actual_start,actual_end,break_minutes,note,employees!employee_id(name)")
+      .is("shift_id", null)
+      .gte("date", toDateStr(period.start))
+      .lte("date", toDateStr(period.end));
+    if (employeeFilter) ownQuery = ownQuery.eq("employee_id", employeeFilter);
+    const { data: ownData } = await ownQuery;
+
     const built: Row[] = shiftList.map((shift) => {
       const entry = entryMap[shift.id] ?? null;
-      const hours = entry
-        ? hoursBetween(entry.actual_start, entry.actual_end) - entry.break_minutes / 60
-        : hoursBetween(shift.start_time, shift.end_time);
-      return { shift, entry, hours, confirmed: !!entry };
+      return {
+        key: shift.id,
+        date: shift.date,
+        employeeId: shift.employee_id,
+        name: shift.employees?.name ?? "–",
+        shift,
+        entry,
+        hours: entry ? netHours(entry) : hoursBetween(shift.start_time, shift.end_time),
+        confirmed: !!entry
+      };
     });
+    for (const own of (ownData as unknown as OwnEntry[]) || []) {
+      built.push({
+        key: own.id,
+        date: own.date,
+        employeeId: own.employee_id,
+        name: own.employees?.name ?? "–",
+        shift: null,
+        entry: own,
+        hours: netHours(own),
+        confirmed: true
+      });
+    }
+    const startOf = (r: Row) => r.date + (r.shift?.start_time ?? r.entry!.actual_start);
+    built.sort((x, y) => startOf(x).localeCompare(startOf(y)));
     setRows(built);
     setLoading(false);
   }
@@ -96,13 +140,13 @@ export function AdminStundenzettel() {
   }, [period, employeeFilter]);
 
   const totalsByEmployee = useMemo(() => {
-    const map = new Map<string, { name: string; hours: number; confirmedCount: number; openCount: number }>();
+    const map = new Map<string, { name: string; hours: number; confirmedCount: number; openCount: number; ownCount: number }>();
     for (const r of rows) {
-      const key = r.shift.employee_id;
-      const name = r.shift.employees?.name ?? "—";
-      const cur = map.get(key) ?? { name, hours: 0, confirmedCount: 0, openCount: 0 };
+      const key = r.employeeId;
+      const cur = map.get(key) ?? { name: r.name, hours: 0, confirmedCount: 0, openCount: 0, ownCount: 0 };
       cur.hours += r.hours;
-      if (r.confirmed) cur.confirmedCount += 1;
+      if (!r.shift) cur.ownCount += 1;
+      else if (r.confirmed) cur.confirmedCount += 1;
       else cur.openCount += 1;
       map.set(key, cur);
     }
@@ -111,20 +155,21 @@ export function AdminStundenzettel() {
 
   const grandTotal = useMemo(() => rows.reduce((sum, r) => sum + r.hours, 0), [rows]);
   const openCount = rows.filter((r) => !r.confirmed).length;
+  const ownHours = rows.filter((r) => !r.shift).reduce((sum, r) => sum + r.hours, 0);
 
   function exportCsv() {
     const header = ["Datum", "Mitarbeiter", "Schicht", "Geplant von", "Geplant bis", "Erfasst von", "Erfasst bis", "Pause (Min.)", "Stunden", "Bestätigt", "Notiz"];
     const body = rows.map((r) => [
-      r.shift.date,
-      r.shift.employees?.name ?? "—",
-      r.shift.shift_type === "frueh" ? "Früh" : "Spät",
-      r.shift.start_time.slice(0, 5),
-      r.shift.end_time.slice(0, 5),
+      r.date,
+      r.name,
+      r.shift ? typeLabel(r.shift.shift_type) : "Zusätzlich",
+      r.shift ? r.shift.start_time.slice(0, 5) : "",
+      r.shift ? r.shift.end_time.slice(0, 5) : "",
       r.entry ? r.entry.actual_start.slice(0, 5) : "",
       r.entry ? r.entry.actual_end.slice(0, 5) : "",
       r.entry ? r.entry.break_minutes : "",
       r.hours.toFixed(2).replace(".", ","),
-      r.confirmed ? "ja" : "nein (geplante Zeit geschätzt)",
+      !r.shift ? "selbst eingetragen" : r.confirmed ? "ja" : "nein (geplante Zeit geschätzt)",
       r.entry?.note ?? ""
     ]);
     const filename = `stundenzettel_${toDateStr(period.start)}_bis_${toDateStr(period.end)}${employeeFilter ? "_" + (employeeOptions.find((e) => e.id === employeeFilter)?.name ?? "") : ""}.csv`;
@@ -144,6 +189,7 @@ export function AdminStundenzettel() {
         <p>
           {fmtHours(grandTotal)} Stunden gesamt
           {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} nicht bestätigt`}
+          {ownHours > 0 && <span className="sub">davon {fmtHours(ownHours)} Stunden zusätzlich selbst eingetragen</span>}
         </p>
       </div>
 
@@ -163,7 +209,7 @@ export function AdminStundenzettel() {
       <p className="hint">Nicht bestätigte Schichten zählen mit der geplanten Zeit und sind im Export markiert.</p>
 
       {loading && rows.length === 0 && <p className="soft">Lädt…</p>}
-      {!loading && rows.length === 0 && <p className="empty">Keine Schichten in diesem Zeitraum</p>}
+      {!loading && rows.length === 0 && <p className="empty">Keine Stunden in diesem Zeitraum</p>}
 
       {/* Summen zuerst: danach wird gesucht, die Einzelschichten sind der Beleg. */}
       {totalsByEmployee.length > 0 && (
@@ -176,6 +222,7 @@ export function AdminStundenzettel() {
                   {t.name}
                   <span className="sub">
                     {t.confirmedCount} bestätigt{t.openCount > 0 && `, ${t.openCount} offen`}
+                    {t.ownCount > 0 && `, ${t.ownCount} zusätzlich`}
                   </span>
                 </span>
                 <span className="end strong" style={{ color: "var(--ink)" }}>
@@ -189,15 +236,17 @@ export function AdminStundenzettel() {
 
       {rows.length > 0 && (
         <section className="section">
-          <h2>Schichten</h2>
+          <h2>Einzelne Zeiten</h2>
           <div className="list">
             {rows.map((r) => (
-              <div className="row" key={r.shift.id}>
+              <div className="row" key={r.key}>
                 <span className="grow">
-                  {r.shift.employees?.name ?? "–"}
+                  {r.name}
                   <span className="sub">
-                    {fmtDayShort(r.shift.date)} {typeLabel(r.shift.shift_type)}, geplant{" "}
-                    {fmtRange(r.shift.start_time, r.shift.end_time)}
+                    {fmtDayShort(r.date)}{" "}
+                    {r.shift
+                      ? `${typeLabel(r.shift.shift_type)}, geplant ${fmtRange(r.shift.start_time, r.shift.end_time)}`
+                      : "Zusätzlich, selbst eingetragen"}
                   </span>
                   {r.entry && (
                     <span className="sub">

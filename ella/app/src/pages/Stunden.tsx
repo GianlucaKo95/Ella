@@ -5,11 +5,13 @@ import {
   billingPeriod,
   formatDayMonth,
   hoursBetween,
+  parseDateStr,
   toDateStr
 } from "../lib/dates";
-import { fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
+import { fmtDayShort, fmtHours, fmtRange, joinNames, typeLabel } from "../lib/format";
 import { IconChevronDown } from "../components/icons";
-import { PeriodNav, TimeSelect } from "../components/ui";
+import { DatePicker } from "../components/DatePicker";
+import { PeriodNav, Sheet, TimeSelect } from "../components/ui";
 
 type Shift = {
   id: string;
@@ -28,9 +30,21 @@ type TimesheetEntry = {
   note: string | null;
 };
 
+// Selbst eingetragene Zeit ohne geplante Schicht, mit eigenem Datum.
+type OwnEntry = Omit<TimesheetEntry, "shift_id"> & { date: string };
+
+type Draft = { date: string; start: string; end: string; breakMinutes: string; note: string };
+
+// Was gerade bearbeitet wird: Schicht-ID, Eintrags-ID oder "new".
+const NEW = "new";
+
 // Netto-Arbeitszeit einer Stundenzettel-Zeile (Ende minus Anfang minus Pause).
 function entryHours(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">): number {
   return hoursBetween(e.actual_start, e.actual_end) - e.break_minutes / 60;
+}
+
+function entrySummary(e: Pick<TimesheetEntry, "actual_start" | "actual_end" | "break_minutes">): string {
+  return `${fmtRange(e.actual_start, e.actual_end)}${e.break_minutes > 0 ? `, ${e.break_minutes} Min. Pause` : ""}`;
 }
 
 export function Stunden({ employee }: { employee: Employee }) {
@@ -39,8 +53,10 @@ export function Stunden({ employee }: { employee: Employee }) {
   const [refDate, setRefDate] = useState(new Date());
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [entries, setEntries] = useState<Record<string, TimesheetEntry>>({});
-  const [openForShift, setOpenForShift] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ start: string; end: string; breakMinutes: string; note: string }>({
+  const [ownEntries, setOwnEntries] = useState<OwnEntry[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>({
+    date: todayStr,
     start: "",
     end: "",
     breakMinutes: "0",
@@ -55,6 +71,17 @@ export function Stunden({ employee }: { employee: Employee }) {
   const period = useMemo(() => billingPeriod(refDate, billingStartDay), [refDate, billingStartDay]);
 
   async function load() {
+    // Eigene Abfrage, damit das Bestätigen der Schichten auch dann läuft, wenn
+    // Migration 0039 (Spalte `date`) noch nicht eingespielt ist.
+    supabase
+      .from("timesheet_entries")
+      .select("id,date,actual_start,actual_end,break_minutes,note")
+      .eq("employee_id", employee.id)
+      .is("shift_id", null)
+      .gte("date", toDateStr(period.start))
+      .lte("date", toDateStr(period.end))
+      .then(({ data }) => setOwnEntries((data as OwnEntry[]) || []));
+
     const { data: shiftData } = await supabase
       .from("shifts")
       .select("id,date,shift_type,start_time,end_time")
@@ -93,18 +120,28 @@ export function Stunden({ employee }: { employee: Employee }) {
   function startEditing(shift: Shift) {
     const existing = entries[shift.id];
     setDraft({
+      date: shift.date,
       start: existing?.actual_start ?? shift.start_time,
       end: existing?.actual_end ?? shift.end_time,
       breakMinutes: String(existing?.break_minutes ?? 0),
       note: existing?.note ?? ""
     });
-    setOpenForShift(shift.id);
+    setEditingId(shift.id);
   }
 
-  async function saveEntry(shift: Shift) {
-    setSaving(true);
-    const payload = {
-      shift_id: shift.id,
+  function startEditingOwn(entry: OwnEntry | null) {
+    setDraft({
+      date: entry?.date ?? todayStr,
+      start: entry?.actual_start ?? "09:00",
+      end: entry?.actual_end ?? "12:00",
+      breakMinutes: String(entry?.break_minutes ?? 0),
+      note: entry?.note ?? ""
+    });
+    setEditingId(entry?.id ?? NEW);
+  }
+
+  function draftValues() {
+    return {
       employee_id: employee.id,
       actual_start: draft.start,
       actual_end: draft.end,
@@ -112,22 +149,137 @@ export function Stunden({ employee }: { employee: Employee }) {
       note: draft.note.trim() || null,
       updated_at: new Date().toISOString()
     };
-    const { error } = await supabase.from("timesheet_entries").upsert(payload, { onConflict: "shift_id" });
+  }
+
+  function finishSaving(error: { message: string } | null) {
     setSaving(false);
-    if (!error) {
-      setOpenForShift(null);
-      load();
-    } else {
+    if (error) {
       alert("Speichern fehlgeschlagen: " + error.message);
+      return;
+    }
+    setEditingId(null);
+    load();
+  }
+
+  async function saveEntry(shift: Shift) {
+    setSaving(true);
+    const { error } = await supabase
+      .from("timesheet_entries")
+      .upsert({ ...draftValues(), shift_id: shift.id }, { onConflict: "shift_id" });
+    finishSaving(error);
+  }
+
+  async function saveOwnEntry() {
+    setSaving(true);
+    const values = { ...draftValues(), date: draft.date };
+    const { error } =
+      editingId === NEW
+        ? await supabase.from("timesheet_entries").insert(values)
+        : await supabase.from("timesheet_entries").update(values).eq("id", editingId!);
+    finishSaving(error);
+    // Liegt das Datum in einem anderen Abrechnungszeitraum, dorthin wechseln —
+    // sonst wäre der gerade gespeicherte Eintrag scheinbar verschwunden.
+    if (!error && (draft.date < toDateStr(period.start) || draft.date > toDateStr(period.end))) {
+      setRefDate(parseDateStr(draft.date));
     }
   }
 
-  const totalConfirmed = useMemo(
-    () => Object.values(entries).reduce((sum, e) => sum + entryHours(e), 0),
-    [entries]
+  async function deleteOwnEntry(entry: OwnEntry) {
+    if (!confirm(`Eintrag am ${fmtDayShort(entry.date)} löschen?`)) return;
+    const { error } = await supabase.from("timesheet_entries").delete().eq("id", entry.id);
+    if (error) {
+      alert("Löschen fehlgeschlagen: " + error.message);
+      return;
+    }
+    setEditingId(null);
+    load();
+  }
+
+  const totalHours = useMemo(
+    () => [...Object.values(entries), ...ownEntries].reduce((sum, e) => sum + entryHours(e), 0),
+    [entries, ownEntries]
   );
-  const confirmedCount = Object.keys(entries).length;
-  const openCount = shifts.length - confirmedCount;
+  const openCount = shifts.length - Object.keys(entries).length;
+
+  // Geplante Schichten und eigene Zeiten in einer Liste nach Datum.
+  const items = [
+    ...shifts.map((shift) => ({ key: shift.id, sort: shift.date + shift.start_time, shift, own: null })),
+    ...ownEntries.map((own) => ({ key: own.id, sort: own.date + own.actual_start, shift: null, own }))
+  ].sort((a, b) => a.sort.localeCompare(b.sort));
+
+  function entryForm(own: boolean, onSave: () => void, onDelete?: () => void) {
+    const problem =
+      draft.end.slice(0, 5) <= draft.start.slice(0, 5)
+        ? "Das Ende muss nach dem Anfang liegen"
+        : entryHours({ actual_start: draft.start, actual_end: draft.end, break_minutes: Number(draft.breakMinutes) || 0 }) <= 0
+          ? "Die Pause ist länger als die Arbeitszeit"
+          : null;
+    // Schützt vor doppelt gezählten Stunden, verbietet aber nichts.
+    const sameDay = own ? shifts.filter((s) => s.date === draft.date) : [];
+    return (
+      <>
+        {own && (
+          <DatePicker
+            label="Datum"
+            value={draft.date}
+            max={todayStr}
+            marked={new Set(shifts.map((s) => s.date))}
+            onChange={(date) => setDraft((d) => ({ ...d, date }))}
+          />
+        )}
+        {sameDay.length > 0 && (
+          <p className="hint">
+            An dem Tag hast du schon eine Schicht:{" "}
+            {joinNames(sameDay.map((s) => `${typeLabel(s.shift_type)} ${fmtRange(s.start_time, s.end_time)}`))}. Trag hier
+            nur zusätzliche Zeit ein. Hat die Schicht länger gedauert, ändere sie in der Liste.
+          </p>
+        )}
+        <div className="time-range">
+          <TimeSelect label="Von" value={draft.start} onChange={(v) => setDraft((d) => ({ ...d, start: v }))} />
+          <TimeSelect label="Bis" value={draft.end} onChange={(v) => setDraft((d) => ({ ...d, end: v }))} />
+        </div>
+        <label className="field">
+          <span className="label">Pause in Minuten</span>
+          <input
+            className="w-num"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            step={5}
+            value={draft.breakMinutes}
+            onChange={(e) => setDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
+          />
+        </label>
+        <label className="field">
+          <span className="label">{own ? "Wofür? (optional)" : "Notiz (optional)"}</span>
+          <input
+            type="text"
+            value={draft.note}
+            onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))}
+            placeholder={own ? "z. B. eingesprungen, Einkauf" : "z. B. Kasse abgerechnet"}
+          />
+        </label>
+        {problem && (
+          <p className="hint warn" role="alert">
+            {problem}
+          </p>
+        )}
+        <div className="actions">
+          <button className="btn" onClick={onSave} disabled={saving || !!problem}>
+            {saving ? "Speichert…" : "Speichern"}
+          </button>
+          <button className="btn text" onClick={() => setEditingId(null)}>
+            Abbrechen
+          </button>
+          {onDelete && (
+            <button className="btn text danger" onClick={onDelete}>
+              Löschen
+            </button>
+          )}
+        </div>
+      </>
+    );
+  }
 
   return (
     <div>
@@ -140,7 +292,7 @@ export function Stunden({ employee }: { employee: Employee }) {
           todayLabel="Aktuell"
         />
         <p>
-          {fmtHours(totalConfirmed)} Stunden bestätigt
+          {fmtHours(totalHours)} Stunden eingetragen
           {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} noch offen`}
         </p>
       </div>
@@ -148,23 +300,28 @@ export function Stunden({ employee }: { employee: Employee }) {
         Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast. Ohne Eintrag zählt für die Lohnabrechnung
         vorerst die geplante Zeit.
       </p>
+      <button className="btn quiet" style={{ marginBottom: 20 }} onClick={() => startEditingOwn(null)}>
+        Zusätzliche Zeit eintragen
+      </button>
 
-      {shifts.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
+      {items.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
 
-      {shifts.length > 0 && (
+      {items.length > 0 && (
         <div className="fold list">
-          {shifts.map((s) => {
-            const entry = entries[s.id];
-            const editing = openForShift === s.id;
+          {items.map(({ key, shift, own }) => {
+            const entry = shift ? entries[shift.id] : own;
+            const editing = editingId === key;
             return (
-              <div key={s.id}>
-                <button className="row" aria-expanded={editing} onClick={() => (editing ? setOpenForShift(null) : startEditing(s))}>
+              <div key={key}>
+                <button
+                  className="row"
+                  aria-expanded={editing}
+                  onClick={() => (editing ? setEditingId(null) : shift ? startEditing(shift) : startEditingOwn(own))}
+                >
                   <span className="grow">
-                    {fmtDayShort(s.date)} {typeLabel(s.shift_type)}
+                    {shift ? `${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
                     <span className="sub">
-                      {entry
-                        ? `${fmtRange(entry.actual_start, entry.actual_end)}${entry.break_minutes > 0 ? `, ${entry.break_minutes} Min. Pause` : ""}`
-                        : `geplant ${fmtRange(s.start_time, s.end_time)}`}
+                      {entry ? entrySummary(entry) : `geplant ${fmtRange(shift!.start_time, shift!.end_time)}`}
                     </span>
                     {entry?.note && <span className="sub">{entry.note}</span>}
                   </span>
@@ -177,45 +334,23 @@ export function Stunden({ employee }: { employee: Employee }) {
                 </button>
                 {editing && (
                   <div className="row-detail">
-                    <div className="time-range">
-                      <TimeSelect label="Von" value={draft.start} onChange={(v) => setDraft((d) => ({ ...d, start: v }))} />
-                      <TimeSelect label="Bis" value={draft.end} onChange={(v) => setDraft((d) => ({ ...d, end: v }))} />
-                    </div>
-                    <label className="field">
-                      <span className="label">Pause in Minuten</span>
-                      <input
-                        className="w-num"
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        step={5}
-                        value={draft.breakMinutes}
-                        onChange={(e) => setDraft((d) => ({ ...d, breakMinutes: e.target.value }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span className="label">Notiz (optional)</span>
-                      <input
-                        type="text"
-                        value={draft.note}
-                        onChange={(e) => setDraft((d) => ({ ...d, note: e.target.value }))}
-                        placeholder="z. B. Kasse abgerechnet"
-                      />
-                    </label>
-                    <div className="actions">
-                      <button className="btn" onClick={() => saveEntry(s)} disabled={saving}>
-                        {saving ? "Speichert…" : "Speichern"}
-                      </button>
-                      <button className="btn text" onClick={() => setOpenForShift(null)}>
-                        Abbrechen
-                      </button>
-                    </div>
+                    {shift ? entryForm(false, () => saveEntry(shift)) : entryForm(true, saveOwnEntry, () => deleteOwnEntry(own!))}
                   </div>
                 )}
               </div>
             );
           })}
         </div>
+      )}
+
+      {editingId === NEW && (
+        <Sheet
+          title="Zusätzliche Zeit eintragen"
+          subtitle="Für Arbeit, die nicht im Dienstplan stand"
+          onClose={() => setEditingId(null)}
+        >
+          {entryForm(true, saveOwnEntry)}
+        </Sheet>
       )}
     </div>
   );
