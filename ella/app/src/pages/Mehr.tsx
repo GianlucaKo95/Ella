@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import type { Employee } from "../lib/supabase";
+import { BackupStatus } from "../components/BackupStatus";
 import { IconCake, IconChevronRight, IconClock, IconTimesheet, IconUser } from "../components/icons";
 
 // Nur für Admins: acht Tabs passten nicht nebeneinander auf ein Handy ("Profil"
@@ -46,6 +47,7 @@ export function Mehr({ employee }: { employee: Employee }) {
           <IconChevronRight />
         </Link>
       </div>
+      <BackupStatus />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { supabase, type Employee } from "../lib/supabase";
+import { supabase, type Employee, fetchRecipeIngredients } from "../lib/supabase";
 import { toDateStr } from "../lib/dates";
 import { fmtDayLong } from "../lib/format";
 import { IconChevronDown } from "../components/icons";
@@ -68,7 +68,7 @@ export function Backen({ employee }: { employee: Employee }) {
         .gte("date", todayStr)
         .order("date"),
       supabase.from("cake_items").select("*").order("name"),
-      supabase.from("cake_recipe_ingredients").select("*").order("sort_order"),
+      fetchRecipeIngredients<RecipeIngredient>(),
       supabase.from("bake_teams").select("id,name")
     ]).then(([entriesRes, cakesRes, ingrRes, teamsRes]) => {
       setEntries((entriesRes.data as BakeEntry[]) || []);

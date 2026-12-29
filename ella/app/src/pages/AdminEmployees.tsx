@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { deleteEmployee, resetEmployeePassword, supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import { ask, tell } from "../lib/dialog";
+import { toDateStr } from "../lib/dates";
+import { fetchVacations, vacationRange, type Vacation } from "../lib/vacations";
+import { Vacations } from "../components/Vacations";
 import { Avatar } from "../components/Avatar";
 import { IconChevronDown } from "../components/icons";
 
@@ -33,6 +36,9 @@ function inviteMessage(name: string): string {
 export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: string }) {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [teams, setTeams] = useState<BakeTeam[]>([]);
+  const [vacations, setVacations] = useState<Vacation[]>([]);
+  // Wer Push auf mindestens einem Gerät eingeschaltet hat, null = unbekannt.
+  const [withPush, setWithPush] = useState<Set<string> | null>(null);
   const [newName, setNewName] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // Standardmäßig zugeklappt (Feedback: bei vielen Mitarbeitern ging der Name
@@ -50,10 +56,14 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
   }
 
   async function load() {
-    const [emp, t] = await Promise.all([
+    const [emp, t, away, push] = await Promise.all([
       supabase.from("employees").select("*").order("name"),
-      supabase.from("bake_teams").select("*").order("name")
+      supabase.from("bake_teams").select("*").order("name"),
+      fetchVacations(toDateStr(new Date())),
+      supabase.rpc("employees_with_push")
     ]);
+    setVacations(away.vacations);
+    setWithPush(push.error ? null : new Set((push.data as { employee_id: string }[]).map((p) => p.employee_id)));
     setEmployees((emp.data as EmployeeRow[]) || []);
     setTeams((t.data as BakeTeam[]) || []);
   }
@@ -125,6 +135,9 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
     }
   }
 
+  const noPush = (e: EmployeeRow) => !!withPush && e.active && !!e.auth_user_id && !withPush.has(e.id);
+  const noPushCount = employees.filter(noPush).length;
+
   return (
     <div>
       <div className="page-head">
@@ -145,11 +158,18 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
         </button>
       </div>
 
+      {noPushCount > 0 && (
+        <p className="hint">
+          {noPushCount} {noPushCount === 1 ? "Person bekommt" : "Personen bekommen"} keine Benachrichtigungen aufs Handy. Einschalten
+          kann sie nur jede Person selbst, in der App unter Profil.
+        </p>
+      )}
       {employees.length === 0 && <p className="empty">Noch keine Mitarbeiter angelegt</p>}
       <div className="fold list">
         {employees.map((e) => {
           const expanded = expandedIds.has(e.id);
           const teamName = teams.find((t) => t.id === e.bake_team_id)?.name;
+          const vacation = vacations.find((v) => v.employee_id === e.id);
           const facts = [e.role === "admin" ? "Admin" : "", e.active ? "" : "inaktiv", teamName ?? ""].filter(Boolean);
           return (
             <div key={e.id}>
@@ -158,6 +178,8 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
                 <span className="grow">
                   <span className={e.active ? "strong" : "strong soft"}>{e.name}</span>
                   {facts.length > 0 && <span className="sub">{facts.join(", ")}</span>}
+                  {vacation && <span className="sub">Urlaub {vacationRange(vacation)}</span>}
+                  {noPush(e) && <span className="sub alert">Benachrichtigungen aus</span>}
                   {!e.auth_user_id && <span className="sub alert">noch nie angemeldet</span>}
                 </span>
                 <IconChevronDown />
@@ -195,6 +217,15 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
                     />
                     Aktiv, kann eingeplant werden
                   </label>
+                  <div style={{ margin: "8px 0 16px" }}>
+                    <span className="label">Urlaub</span>
+                    <Vacations
+                      employeeId={e.id}
+                      employeeName={e.name}
+                      self={false}
+                      onLoaded={(own) => setVacations((prev) => [...prev.filter((v) => v.employee_id !== e.id), ...own])}
+                    />
+                  </div>
                   <div className="actions" style={{ marginTop: 8 }}>
                     {e.auth_user_id ? (
                       <button className="btn quiet" onClick={() => resetPassword(e)}>

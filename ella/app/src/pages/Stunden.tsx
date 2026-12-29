@@ -78,7 +78,7 @@ export function Stunden({ employee }: { employee: Employee }) {
       });
 
     const periodEnd = toDateStr(period.end);
-    fetchBakeDays(toDateStr(period.start), periodEnd < todayStr ? periodEnd : todayStr, employee.bake_team_id).then(({ days, error }) => {
+    fetchBakeDays(toDateStr(period.start), periodEnd < todayStr ? periodEnd : todayStr, employee.bake_team_id, employee.id).then(({ days, error }) => {
       if (run !== latestLoad.current) return;
       setBakeDates(days.map((d) => d.date));
       setBakeFailed(!!error);

@@ -12,4 +12,7 @@ window.__ELLA_CONFIG__ = {
 };
 EOF
 
+# Nächtliche Datensicherung nach /share/ella, läuft neben nginx.
+/backup.sh &
+
 exec nginx -g "daemon off;"

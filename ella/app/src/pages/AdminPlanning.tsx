@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { fetchAppSettings, notifyEmployees, supabase, type Employee } from "../lib/supabase";
+import { fetchAppSettings, notifyEmployees, supabase, type Employee, fetchRecipeIngredients } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import { ask, tell } from "../lib/dialog";
+import { fetchVacations, vacationOn, type Vacation } from "../lib/vacations";
 import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
 import { fmtDayLong, fmtDayShort, fmtRange, joinNames, roleLabel, shiftLabel, typeLabel } from "../lib/format";
@@ -144,6 +145,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   const [planWeek, setPlanWeek] = useState(() => weekStartOf(new Date()));
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
   const [availability, setAvailability] = useState<AvailabilityRow[]>([]);
+  const [vacations, setVacations] = useState<Vacation[]>([]);
   const [eitherOrPairs, setEitherOrPairs] = useState<EitherOrPair[]>([]);
   const [requirements, setRequirements] = useState<StaffingReq[]>([]);
   const [shifts, setShifts] = useState<ShiftRow[]>([]);
@@ -285,12 +287,17 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       specialRes
     ] = await Promise.all([
       supabase.from("employees").select("id,name,role,active,bake_team_id").eq("active", true),
-      supabase.from("availability_entries").select("*"),
+      // Nur der angezeigte Monat: alle Einträge zusammen übersteigen bald die
+      // 1000 Zeilen, nach denen Supabase stillschweigend abschneidet.
+      supabase
+        .from("availability_entries")
+        .select("*")
+        .or(`kind.eq.recurring,and(specific_date.gte.${toDateStr(planMonth)},specific_date.lt.${toDateStr(addMonths(planMonth, 1))})`),
       supabase.from("availability_either_or_pairs").select("employee_id,date_a,date_b"),
       supabase.from("staffing_requirements").select("*"),
       supabase.from("shifts").select("*").in("date", svcDateStrs).order("sort_order").order("created_at"),
       supabase.from("cake_items").select("*").order("name"),
-      supabase.from("cake_recipe_ingredients").select("*").order("sort_order"),
+      fetchRecipeIngredients<CakeRecipeIngredient>(),
       supabase.from("bake_plan_entries").select("*").in("date", bkDateStrs).order("created_at"),
       supabase.from("bake_teams").select("*"),
       supabase.from("bake_team_days").select("*"),
@@ -328,6 +335,11 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     setOpenRequests((swapsRes.count ?? 0) + (claimsRes.count ?? 0));
     setSwapLog((swapLogRes.data as SwapLogEntry[]) || []);
     setSpecialDays((specialRes.data as SpecialDay[]) || []);
+    fetchVacations(toDateStr(planMonth), toDateStr(addMonths(planMonth, 1))).then(({ vacations: list, error }) => {
+      // Ohne Urlaub zu planen fiele sonst erst im Betrieb auf.
+      if (error) fail("Der Urlaub konnte nicht geladen werden", error);
+      setVacations(list);
+    });
     const { data: confirmed } = await supabase
       .from("timesheet_entries")
       .select("shift_id")
@@ -619,6 +631,8 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   // dieses Fenster fällt — ohne Fenster (ganztags) zählt die Verfügbarkeit
   // für jede Schicht des Tages.
   function availabilityFor(employeeId: string, date: Date, dateStr: string, shiftStartTime: string): string {
+    const vacation = vacationOn(vacations, employeeId, dateStr);
+    if (vacation) return `kann nicht – Urlaub bis ${formatDayMonth(parseDateStr(vacation.end_date))}`;
     // Entweder/Oder-Tage (Verfuegbarkeit.tsx, Feedback: "wenn ich für Tag 1
     // eingeplant werde, kann ich an Tag 2 nicht oder wenn ich an Tag 2
     // eingeplant bin, kann ich an Tag 1 nicht") überschreiben die normale
@@ -982,7 +996,8 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
         shifts,
         availability,
         eitherOrPairs,
-        exclusions
+        exclusions,
+        vacations
       });
 
       if (result.planned.length === 0 && result.unfilled.length === 0) {

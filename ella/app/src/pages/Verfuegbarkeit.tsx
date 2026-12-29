@@ -15,6 +15,8 @@ import {
   toMonthStr
 } from "../lib/dates";
 import { fmtDayLong, fmtDayShort } from "../lib/format";
+import { vacationOn, type Vacation } from "../lib/vacations";
+import { Vacations } from "../components/Vacations";
 
 // An Tagen mit Frühschicht wird zwischen "Früh/Küche"/"Früh/Service"/"Spät"/
 // "ganztags" unterschieden (Feedback: sonst kein Unterschied zwischen "kann
@@ -74,6 +76,7 @@ type EitherOrPair = { id: string; date_a: string; date_b: string };
 // abgeben (§9/§11) und sehen diesen Tab daher gar nicht (siehe NavBar/App.tsx).
 export function Verfuegbarkeit({ employee }: { employee: Employee }) {
   const [entries, setEntries] = useState<AvailabilityEntry[]>([]);
+  const [vacations, setVacations] = useState<Vacation[]>([]);
   const [loading, setLoading] = useState(true);
   const [deadline, setDeadline] = useState<string | null>(null);
   const [submittedAt, setSubmittedAt] = useState<string | null>(null);
@@ -135,7 +138,9 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
     if (!silent) setLoading(true);
     const [entriesRes, publishedRes, eitherOrRes] = await Promise.all([
       supabase.from("availability_entries").select("*").eq("employee_id", employee.id).order("day_of_week"),
-      supabase.from("shifts").select("date").eq("status", "published"),
+      // Neueste zuerst: gebraucht wird der letzte veröffentlichte Monat, und
+      // Supabase liefert höchstens 1000 Zeilen.
+      supabase.from("shifts").select("date").eq("status", "published").order("date", { ascending: false }),
       supabase.from("availability_either_or_pairs").select("id,date_a,date_b").eq("employee_id", employee.id)
     ]);
     setEntries((entriesRes.data as AvailabilityEntry[]) || []);
@@ -295,13 +300,18 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
   // einzelnen "Früh"-Buttons, s. `choiceFor()`) zählt bewusst NICHT als
   // beantwortet — sonst würde das "bereit zum Einreichen" so einen Tag
   // verdecken, den die Person eigentlich neu bestätigen sollte.
-  const isDayAnswered = (d: Date) => choiceFor(oneTimeByDate.get(toDateStr(d))) !== null || publishedDates.has(toDateStr(d));
+  const isDayAnswered = (d: Date) =>
+    choiceFor(oneTimeByDate.get(toDateStr(d))) !== null ||
+    publishedDates.has(toDateStr(d)) ||
+    !!vacationOn(vacations, employee.id, toDateStr(d));
   const isComplete = relevantDates.every(isDayAnswered);
   const missingCount = relevantDates.filter((d) => !isDayAnswered(d)).length;
   const isLate = deadline ? new Date() > new Date(deadline + "T23:59:59") : false;
   // Nur noch offene Tage stehen für neue Entweder/Oder-Paare zur Auswahl —
   // ein bereits veröffentlichter Tag ist ohnehin nicht mehr planbar.
-  const openDates = relevantDates.filter((d) => !publishedDates.has(toDateStr(d)));
+  const openDates = relevantDates.filter(
+    (d) => !publishedDates.has(toDateStr(d)) && !vacationOn(vacations, employee.id, toDateStr(d))
+  );
 
   async function submitMonth() {
     if (!targetMonth) return;
@@ -349,6 +359,12 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
         )}
       </div>
 
+      <section style={{ marginBottom: 20 }}>
+        <h2>Urlaub</h2>
+        <p className="hint">An Urlaubstagen wirst du nicht eingeplant und musst unten nichts angeben.</p>
+        <Vacations employeeId={employee.id} employeeName={employee.name} self onLoaded={setVacations} />
+      </section>
+
       {!loading && targetMonth && (
         <div className="fold">
           {relevantDates.map((d) => {
@@ -357,7 +373,8 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
             const choice = choiceFor(entry);
             const specialDay = specialByDate.get(dateStr);
             const hasFrueh = fruehDays.includes(isoDayOfWeek(d)) || specialDay?.frueh_exception === true;
-            const locked = publishedDates.has(dateStr);
+            const onVacation = !!vacationOn(vacations, employee.id, dateStr);
+            const locked = publishedDates.has(dateStr) || onVacation;
             const pair = pairByDate.get(dateStr);
             const partnerDate = pair ? (pair.date_a === dateStr ? pair.date_b : pair.date_a) : "";
             const eitherOrChecked = !!pair || pendingEitherOr.has(dateStr);
@@ -372,7 +389,7 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
                     {fmtDayLong(d)}
                     {specialDay && <span className="sub">{specialDay.label}</span>}
                   </h3>
-                  {locked && <span className="small soft">{choiceLabel(choice)}, Plan steht</span>}
+                  {locked && <span className="small soft">{onVacation ? "Urlaub" : `${choiceLabel(choice)}, Plan steht`}</span>}
                 </div>
                 {!locked && (
                   <>

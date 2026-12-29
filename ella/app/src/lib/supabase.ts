@@ -331,3 +331,21 @@ export async function notifyAdmins(
   const result = await callEdgeFunction("send-push", { type, body, link }, session.access_token);
   return result.ok ? null : result.error || "Benachrichtigung konnte nicht gesendet werden";
 }
+
+// Alle Rezeptzutaten, seitenweise: Supabase liefert höchstens 1000 Zeilen je
+// Abfrage, darüber fehlten Zutaten ohne jede Meldung.
+export async function fetchRecipeIngredients<T>(): Promise<{ data: T[]; error: unknown }> {
+  const size = 1000;
+  const rows: T[] = [];
+  for (let from = 0; ; from += size) {
+    const { data, error } = await supabase
+      .from("cake_recipe_ingredients")
+      .select("*")
+      .order("sort_order")
+      .order("id")
+      .range(from, from + size - 1);
+    if (error) return { data: rows, error };
+    rows.push(...(data as T[]));
+    if (data.length < size) return { data: rows, error: null };
+  }
+}

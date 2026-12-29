@@ -44,7 +44,7 @@ export function HoursHistory({
         .select("*")
         .eq("employee_id", employeeId)
         .order("submitted_at", { ascending: false }),
-      fetchBakeDays(firstDay ?? "2000-01-01", toDateStr(new Date()), bakeTeamId)
+      fetchBakeDays(firstDay ?? "2000-01-01", toDateStr(new Date()), bakeTeamId, employeeId)
     ]).then(([shiftRes, entryRes, bakes]) => {
       if (cancelled) return;
       if (shiftRes.error || entryRes.error || bakes.error) {

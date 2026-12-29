@@ -68,6 +68,24 @@ select cron.schedule(
 );
 ```
 
+## Datensicherung
+
+Der kostenlose Supabase-Tarif enthält keine automatischen Backups. Ist in den Add-on-Optionen
+`backup_db_password` gesetzt (Supabase: Project Settings → Database), schreibt das Add-on jede Nacht
+ab 3 Uhr eine Kopie nach `/share/ella/ella-JJJJ-MM-TT.sql.gz` und behält die letzten 30. Die erste
+entsteht direkt nach dem Start. Unter "Mehr" sehen Admins, wann zuletzt gesichert wurde. Enthalten
+sind alle Daten der App und die Anmeldungen, nicht die hochgeladenen Bilder. Die Dateien enthalten
+Personaldaten, die Freigabe also nicht offen ins Netz stellen.
+
+Wiederherstellen in ein **neues, leeres** Supabase-Projekt, Verbindung aus "Connect → Session pooler":
+
+```
+gunzip -c ella-2026-12-30.sql.gz | psql "<verbindung>"
+```
+
+Meldungen zu bereits vorhandenem Schema `public` und zu `DEFAULT PRIVILEGES` sind harmlos. Danach
+Edge Functions deployen, den Erinnerungs-Job (oben) anlegen und URL und Key im Add-on ändern.
+
 ## Netzwerk: eigener Port statt Ingress
 
 Ella läuft **ohne** Home-Assistant-Ingress (kein Sidebar-Eintrag) — stattdessen fest auf

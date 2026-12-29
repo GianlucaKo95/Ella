@@ -1,5 +1,5 @@
 name: "Ella"
-version: "0.1.76"
+version: "0.1.77"
 slug: "ella"
 description: "Schicht- und Backplanung für Café Ella"
 url: "https://github.com/GianlucaKo95/Ella"
@@ -13,9 +13,14 @@ ports:
 ports_description:
   8099/tcp: "Ella Web-UI"
 webui: "http://[HOST]:[PORT:8099]"
+map:
+  - type: share
+    read_only: false
 options:
   supabase_url: ""
   supabase_anon_key: ""
 schema:
   supabase_url: "str"
   supabase_anon_key: "password"
+  backup_db_password: "password?"
+  backup_db_host: "str?"

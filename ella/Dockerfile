@@ -7,9 +7,10 @@ COPY app/ ./
 RUN npm run build
 
 FROM ${BUILD_FROM}
-RUN apk add --no-cache nginx
+RUN apk add --no-cache nginx postgresql17-client tzdata
 COPY --from=build /build/dist /www
 COPY nginx.conf /etc/nginx/http.d/default.conf
 COPY run.sh /run.sh
-RUN chmod a+x /run.sh
+COPY backup.sh /backup.sh
+RUN chmod a+x /run.sh /backup.sh
 CMD [ "/run.sh" ]

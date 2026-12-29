@@ -66,6 +66,7 @@ export type PlanInput = {
   availability: PlanAvailability[];
   eitherOrPairs: PlanEitherOr[];
   exclusions: PlanExclusion[];
+  vacations: { employee_id: string; start_date: string; end_date: string }[];
 };
 
 export type PlannedShift = {
@@ -124,7 +125,7 @@ export function defaultTimes(
 }
 
 export function autoPlan(input: PlanInput): PlanResult {
-  const { employees, days, requirements, shifts, availability, eitherOrPairs, exclusions } = input;
+  const { employees, days, requirements, shifts, availability, eitherOrPairs, exclusions, vacations } = input;
   const dowByDate = new Map(days.map((d) => [d.date, d.dow]));
 
   // Feste Zuweisungen: jede bereits besetzte Schicht bleibt, wie sie ist.
@@ -208,6 +209,8 @@ export function autoPlan(input: PlanInput): PlanResult {
       if (k === ignoreKey) continue;
       if (a.employee_id === employeeId) mine.push(a);
     }
+    // Urlaub geht allem vor, auch Entweder/Oder.
+    if (vacations.some((v) => v.employee_id === employeeId && v.start_date <= slot.date && slot.date <= v.end_date)) return false;
     // Eine Schicht pro Tag.
     if (mine.some((a) => a.date === slot.date)) return false;
 

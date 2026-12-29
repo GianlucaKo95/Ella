@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
+import { fetchVacations, vacationOn } from "../lib/vacations";
 import { ask } from "../lib/dialog";
 import { toDateStr } from "../lib/dates";
 import { dayLabel, fetchBakeDays, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
@@ -129,11 +130,12 @@ export function AdminStundenzettel() {
     const end = toDateStr(period.end);
     let teamQuery = supabase.from("employees").select("id,name,bake_team_id").eq("active", true).not("bake_team_id", "is", null);
     if (employeeFilter) teamQuery = teamQuery.eq("id", employeeFilter);
-    const [bakes, { data: bakers, error: bakerError }] = await Promise.all([
+    const [bakes, { data: bakers, error: bakerError }, away] = await Promise.all([
       fetchBakeDays(toDateStr(period.start), end < today ? end : today),
-      teamQuery
+      teamQuery,
+      fetchVacations(toDateStr(period.start), end)
     ]);
-    failed ||= !!bakes.error || !!bakerError;
+    failed ||= !!bakes.error || !!bakerError || !!away.error;
 
     const built: Row[] = groupShifts(shiftList).map((group) => {
       const saved = group.map((s) => entryMap[s.id]).filter(Boolean);
@@ -172,6 +174,7 @@ export function AdminStundenzettel() {
     for (const day of bakes.days) {
       for (const person of bakers ?? []) {
         if (person.bake_team_id !== day.teamId || baked.has(`${day.date} ${person.id}`)) continue;
+        if (vacationOn(away.vacations, person.id, day.date)) continue;
         built.push({
           key: `bake-${day.date}-${person.id}`,
           date: day.date,

@@ -1,0 +1,13 @@
+configuration:
+  supabase_url:
+    name: Supabase URL
+    description: Project address, https://….supabase.co
+  supabase_anon_key:
+    name: Supabase anon key
+    description: Public key of the project
+  backup_db_password:
+    name: Database password for backups
+    description: Enables a nightly copy to /share/ella. Leave empty for no backup.
+  backup_db_host:
+    name: Database host for backups
+    description: Only needed if the host is not found automatically. See Connect, Session pooler in Supabase.
