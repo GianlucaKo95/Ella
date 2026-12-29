@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import { hoursBetween, toDateStr } from "../lib/dates";
 import { downloadCsv } from "../lib/csv";
 import { fmtDayLong, fmtDayShort, fmtHours, fmtRange, typeLabel } from "../lib/format";
@@ -35,7 +36,7 @@ type OwnEntry = Omit<TimesheetEntry, "shift_id"> & {
   employees: { name: string } | null;
 };
 
-type EmployeeOption = { id: string; name: string };
+type EmployeeOption = { id: string; name: string; active: boolean };
 
 type Row = {
   key: string;
@@ -67,8 +68,9 @@ export function AdminStundenzettel() {
   useEffect(() => {
     supabase
       .from("employees")
-      .select("id,name")
-      .eq("active", true)
+      .select("id,name,active")
+      // Auch Deaktivierte: ihre letzten Stunden müssen noch abgerechnet werden.
+      .order("active", { ascending: false })
       .order("name")
       .then(({ data }) => setEmployeeOptions((data as EmployeeOption[]) || []));
   }, []);
@@ -177,7 +179,7 @@ export function AdminStundenzettel() {
   // müssen sich noch korrigieren lassen.
   function finish(error: { message: string } | null) {
     if (error) {
-      alert("Speichern fehlgeschlagen: " + error.message);
+      fail("Speichern fehlgeschlagen", error);
       return;
     }
     setEditing(null);
@@ -251,7 +253,7 @@ export function AdminStundenzettel() {
           <option value="">Alle Mitarbeiter</option>
           {employeeOptions.map((e) => (
             <option key={e.id} value={e.id}>
-              {e.name}
+              {e.name}{!e.active && " (inaktiv)"}
             </option>
           ))}
         </select>
@@ -314,17 +316,10 @@ export function AdminStundenzettel() {
                 <span className="grow">
                   {r.name}
                   <span className="sub">
-                    {fmtDayShort(r.date)}{" "}
-                    {r.shift
-                      ? `${typeLabel(r.shift.shift_type)}, geplant ${fmtRange(r.shift.start_time, r.shift.end_time)}`
-                      : `Zusätzlich${byAdmin(r) ? "" : ", selbst eingetragen"}`}
+                    {fmtDayShort(r.date)} {r.shift ? typeLabel(r.shift.shift_type) : "Zusätzlich"}
+                    {r.entry && `, ${fmtRange(r.entry.actual_start, r.entry.actual_end)}`}
                   </span>
-                  {r.entry && (
-                    <span className="sub">
-                      gearbeitet {fmtRange(r.entry.actual_start, r.entry.actual_end)}
-                      {r.entry.break_minutes > 0 && `, ${r.entry.break_minutes} Min. Pause`}
-                    </span>
-                  )}
+                  {r.entry && r.entry.break_minutes > 0 && <span className="sub">{r.entry.break_minutes} Min. Pause</span>}
                   {r.entry?.note && <span className="sub">{r.entry.note}</span>}
                   {byAdmin(r) && <span className="sub">vom Admin bearbeitet</span>}
                 </span>
@@ -344,7 +339,7 @@ export function AdminStundenzettel() {
           title={editing.name}
           subtitle={
             editing.shift
-              ? `${fmtDayLong(editing.date)}, ${typeLabel(editing.shift.shift_type)}, geplant ${fmtRange(editing.shift.start_time, editing.shift.end_time)}`
+              ? `${fmtDayLong(editing.date)}, ${typeLabel(editing.shift.shift_type)}`
               : "Zusätzliche Zeit"
           }
           onClose={() => setEditing(null)}
@@ -378,7 +373,7 @@ export function AdminStundenzettel() {
               <option value="">Bitte wählen</option>
               {employeeOptions.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.name}
+                  {e.name}{!e.active && " (inaktiv)"}
                 </option>
               ))}
             </select>

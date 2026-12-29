@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase, notifyEmployees, notifyAdmins, uploadAnnouncementImage, type Employee } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import { toDateStr, addDays, addMonths, monthLabel, monthStartOf, parseDateStr, toMonthStr } from "../lib/dates";
 import {
   fmtDayLong,
@@ -347,7 +348,7 @@ export function Home({ employee }: { employee: Employee }) {
       .update({ status: accept ? "accepted" : "declined", responded_at: new Date().toISOString() })
       .eq("id", swapId);
     if (error) {
-      alert(`Deine Antwort konnte nicht gespeichert werden: ${error.message}`);
+      fail("Deine Antwort konnte nicht gespeichert werden", error);
       return;
     }
     // Erst ab "angenommen" braucht der Admin tatsächlich etwas zu tun (finale
@@ -407,7 +408,7 @@ export function Home({ employee }: { employee: Employee }) {
       setWeekSwapPickerFor(null);
       setWeekSwapTarget("");
     } else {
-      alert(`Die Schicht konnte nicht angeboten werden: ${error.message}`);
+      fail("Die Schicht konnte nicht angeboten werden", error);
     }
   }
 
@@ -430,7 +431,7 @@ export function Home({ employee }: { employee: Employee }) {
       setSickReason("");
       load();
     } else {
-      alert(`Die Absage ist nicht angekommen, bitte noch einmal versuchen: ${error.message}`);
+      fail("Die Absage ist nicht angekommen", error);
     }
     setSickSubmitting(false);
   }
@@ -450,16 +451,19 @@ export function Home({ employee }: { employee: Employee }) {
         `${employee.name} kann die offene Schicht übernehmen (${pushLabel(shift.date, shift.shift_type)})`
       );
     } else {
-      alert(`Konnte nicht gemeldet werden: ${error.message}`);
+      fail("Konnte nicht gemeldet werden", error);
     }
     setClaimSubmitting(null);
   }
 
-  // Admin-only: gleiche Logik wie confirmSwap()/declineSwap() in
-  // AdminPlanning.tsx, hier für die Kachel auf Home. Nur diese Stelle und
-  // die in AdminPlanning.tsx schreiben ins Schichttausch-Protokoll.
+  // Admin-only. Nur diese Stelle schreibt ins Schichttausch-Protokoll: eine
+  // normale Zuweisung/Zeitänderung in der Planung bleibt bewusst
+  // unprotokolliert (Feedback: "Das Änderungsprotokoll wird auch nur für
+  // Schichten gebraucht die getauscht werden nicht für Schichten die vom
+  // Admin geändert wurden").
   async function confirmSwap(swap: AdminPendingSwap) {
-    await supabase.from("shifts").update({ employee_id: swap.offered_to }).eq("id", swap.shift_id);
+    const { error } = await supabase.from("shifts").update({ employee_id: swap.offered_to }).eq("id", swap.shift_id);
+    if (error) return fail("Die Schicht konnte nicht umbesetzt werden", error);
     await supabase.from("shift_swap_requests").update({ status: "confirmed" }).eq("id", swap.id);
     if (swap.shifts) {
       await supabase.from("shift_swap_log").insert({
@@ -478,10 +482,12 @@ export function Home({ employee }: { employee: Employee }) {
     load();
   }
 
-  // Admin-only: gleiche Logik wie confirmClaim()/declineClaim() in
-  // AdminPlanning.tsx.
+  // Admin-only. Mehrere Kolleg:innen können sich für dieselbe offene Schicht
+  // melden; bei Bestätigung werden die übrigen Meldungen zurückgezogen, damit
+  // sie nicht als "wartet auf Bestätigung" hängen bleiben.
   async function confirmClaim(claim: AdminPendingClaim) {
-    await supabase.from("shifts").update({ employee_id: claim.employee_id }).eq("id", claim.shift_id);
+    const { error } = await supabase.from("shifts").update({ employee_id: claim.employee_id }).eq("id", claim.shift_id);
+    if (error) return fail("Die Schicht konnte nicht umbesetzt werden", error);
     await supabase
       .from("shift_claims")
       .update({ status: "confirmed", responded_at: new Date().toISOString() })

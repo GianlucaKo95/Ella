@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchAppSettings, notifyAdmins, supabase, type Employee } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import {
   RELEVANT_DAYS,
   addMonths,
@@ -231,7 +232,7 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
   // Ohne diese Meldung hielte man einen nicht gespeicherten Tag oder eine nicht
   // eingereichte Verfügbarkeit für erledigt.
   function reportError(error: { message: string } | null): boolean {
-    if (error) alert(`Das wurde nicht gespeichert, bitte noch einmal versuchen: ${error.message}`);
+    if (error) fail("Das wurde nicht gespeichert", error);
     return !!error;
   }
 

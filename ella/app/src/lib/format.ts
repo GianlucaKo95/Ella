@@ -22,18 +22,18 @@ export function fmtDayLong(value: string | Date): string {
   return `${DAY_NAMES[isoDayOfWeek(d)]}, ${d.getDate()}. ${MONTH_NAMES[d.getMonth()]}`;
 }
 
-/** "Sa, 9.1." */
+/** "Sa, 09.01." */
 export function fmtDayShort(value: string | Date): string {
   const d = asDate(value);
-  return `${DAY_NAMES[isoDayOfWeek(d)].slice(0, 2)}, ${d.getDate()}.${d.getMonth() + 1}.`;
+  return `${DAY_NAMES[isoDayOfWeek(d)].slice(0, 2)}, ${formatDayMonth(d)}`;
 }
 
 /** "15.12.–14.01.2027" */
 export const fmtPeriod = (p: { start: Date; end: Date }) =>
   `${formatDayMonth(p.start)}–${formatDayMonth(p.end)}${p.end.getFullYear()}`;
 
-/** 62.5 -> "62,5", 5.25 -> "5,25", 5 -> "5" */
-export const fmtHours = (h: number) => h.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+/** 62.5 -> "62,50", 5 -> "5,00": immer zwei Stellen, damit Spalten vergleichbar bleiben */
+export const fmtHours = (h: number) => h.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** ["Lea", "Tom", "Nina"] -> "Lea, Tom und Nina" */
 export function joinNames(names: string[]): string {

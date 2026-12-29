@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { deleteEmployee, resetEmployeePassword, supabase } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import { Avatar } from "../components/Avatar";
 import { IconChevronDown } from "../components/icons";
 
@@ -61,17 +62,19 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
   }, []);
 
   async function updateEmployee(id: string, patch: Partial<EmployeeRow>) {
-    await supabase.from("employees").update(patch).eq("id", id);
+    const { error } = await supabase.from("employees").update(patch).eq("id", id);
+    if (error) fail("Die Änderung wurde nicht gespeichert", error);
     load();
   }
 
   async function addEmployee() {
     if (!newName.trim()) return;
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("employees")
       .insert({ name: newName.trim(), role: "employee" })
       .select("id")
       .single();
+    if (error) return fail(`${newName.trim()} konnte nicht angelegt werden`, error);
     setNewName("");
     if (data) setExpandedIds((prev) => new Set(prev).add(data.id));
     load();
@@ -87,6 +90,19 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
   }
 
   async function removeEmployee(e: EmployeeRow) {
+    // Eingetragene Stunden braucht die Abrechnung noch, die Datenbank lässt das
+    // Löschen dann auch nicht zu (Migration 0043).
+    const { count } = await supabase
+      .from("timesheet_entries")
+      .select("id", { count: "exact", head: true })
+      .eq("employee_id", e.id);
+    if (count) {
+      alert(
+        `${e.name} hat Stunden eingetragen und kann deshalb nicht gelöscht werden. ` +
+          `Nimm stattdessen den Haken bei „Aktiv, kann eingeplant werden“ heraus.`
+      );
+      return;
+    }
     if (
       !confirm(
         `Mitarbeiter "${e.name}" endgültig löschen? Zugewiesene Schichten werden freigegeben, das Login-Konto wird entfernt. Das kann nicht rückgängig gemacht werden.`
@@ -194,7 +210,7 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
                         <button className="btn quiet" onClick={() => inviteViaWhatsapp(e.name)}>
                           Per WhatsApp einladen
                         </button>
-                        <button className="btn text" onClick={() => copyInvite(e)}>
+                        <button className="btn text flush" onClick={() => copyInvite(e)}>
                           {copiedId === e.id ? "Kopiert" : "Text kopieren"}
                         </button>
                       </>

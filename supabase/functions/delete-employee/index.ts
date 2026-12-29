@@ -81,6 +81,19 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Mitarbeiter nicht gefunden" }, 404);
   }
 
+  // Vor dem Auth-User prüfen, sonst wäre das Login weg und die Zeile noch da:
+  // Mitarbeiter mit eingetragenen Stunden löscht die Datenbank nicht (Migration 0043).
+  const { count, error: countError } = await admin
+    .from("timesheet_entries")
+    .select("id", { count: "exact", head: true })
+    .eq("employee_id", employeeId);
+  if (countError) {
+    return jsonResponse({ error: "Mitarbeiter konnte nicht gelöscht werden" }, 500);
+  }
+  if (count) {
+    return jsonResponse({ error: "Es sind Stunden eingetragen. Bitte deaktivieren statt löschen." }, 409);
+  }
+
   if (target.auth_user_id) {
     await admin.auth.admin.deleteUser(target.auth_user_id);
   }

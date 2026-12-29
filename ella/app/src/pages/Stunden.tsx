@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, type Employee } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import {
   billingPeriod,
   hoursBetween,
@@ -121,7 +122,7 @@ export function Stunden({ employee }: { employee: Employee }) {
 
   function finish(error: { message: string } | null) {
     if (error) {
-      alert("Speichern fehlgeschlagen: " + error.message);
+      fail("Speichern fehlgeschlagen", error);
       return;
     }
     setEditingId(null);

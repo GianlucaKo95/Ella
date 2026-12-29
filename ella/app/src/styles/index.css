@@ -253,6 +253,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .row .end { color: var(--ink-soft); text-align: right; flex: none; }
 .row svg { width: 18px; height: 18px; color: var(--ink-soft); }
 .row .icon-btn, .row .btn { margin: -4px 0; }
+a.btn { text-decoration: none; }
 a.row { color: inherit; text-decoration: none; }
 .sub { display: block; font-size: 14px; line-height: 20px; color: var(--ink-soft); }
 .sub.alert, .row .end.alert { color: var(--alert); }
@@ -500,7 +501,12 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
 /* Sehr schmale Handys */
 @media (max-width: 379px) {
   .app-shell { padding-left: 12px; padding-right: 12px; }
+  .period h1 { font-size: 20px; line-height: 28px; }
+  .period .btn { padding-left: 4px; padding-right: 4px; }
+  .period .icon-btn { width: 40px; }
+  .cal { gap: 2px; }
   .cal-day { padding-left: 3px; }
-  .cal-day .what { left: 3px; font-size: 11px; }
+  .cal-day .what { left: 1px; font-size: 11px; }
+  .cal-day.frueh .what, .cal-day.spaet .what { left: 3px; }
   .cal-day .count { right: 3px; }
 }

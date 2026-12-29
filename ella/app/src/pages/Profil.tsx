@@ -108,8 +108,8 @@ export function Profil({ employee, onEmployeeChanged }: { employee: Employee; on
       <section className="section">
         <h2>Benachrichtigungen</h2>
         <p className="hint">
-          Meldet sich auf diesem Gerät, wenn der Dienstplan veröffentlicht wurde oder es eine neue Ankündigung gibt, auch
-          bei geschlossener App.
+          Meldet sich auf diesem Gerät, auch bei geschlossener App: wenn ein Plan veröffentlicht wird, bei Schichttausch und
+          Ankündigungen und wenn vor der Abrechnung noch Stunden fehlen.
         </p>
         <PushToggleButton state={push.state} busy={push.busy} error={push.error} onToggle={push.toggle} />
       </section>

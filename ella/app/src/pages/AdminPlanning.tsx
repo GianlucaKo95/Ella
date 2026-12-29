@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { fetchAppSettings, notifyEmployees, supabase, type Employee } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
 import { fmtDayLong, fmtDayShort, fmtRange, joinNames, roleLabel, shiftLabel, typeLabel } from "../lib/format";
-import { ClaimRequest, SwapRequest } from "../components/Requests";
 import { PeriodNav, Sheet, TimeSelect } from "../components/ui";
-import { IconChevronDown, IconClose, IconStar } from "../components/icons";
+import { IconChevronDown, IconChevronRight, IconClose, IconStar } from "../components/icons";
 import { autoPlan, type PlanExclusion, type ShiftKind } from "../lib/autoPlan";
 import {
   monthDaysMatching,
@@ -99,25 +100,6 @@ type BakeEntryRow = {
   note: string | null;
 };
 type BakeTeam = { id: string; name: string };
-type PendingSwap = {
-  id: string;
-  status: "accepted";
-  shift_id: string;
-  offered_to: string;
-  requested_by_employee: { name: string } | null;
-  offered_to_employee: { name: string } | null;
-  shifts: { date: string; shift_type: "frueh" | "spaet" } | null;
-};
-// Feedback: "Dort soll dann ein Button hin mit dem ich sagen kann, dass ich
-// die Schicht übernehmen kann" — Freiwillige für eine offene (durch
-// Krankmeldung freigewordene) Schicht, Migration 0035 (shift_claims).
-type PendingClaim = {
-  id: string;
-  shift_id: string;
-  employee_id: string;
-  claimant: { name: string } | null;
-  shifts: { date: string; shift_type: "frueh" | "spaet" } | null;
-};
 // Schlankere Neuauflage des in Migration 0031 entfernten Änderungsprotokolls
 // (Feedback: "Das Änderungsprotokoll wird auch nur für Schichten gebraucht
 // die getauscht werden nicht für Schichten die vom Admin geändert wurden")
@@ -203,8 +185,10 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   const [newCakeUnit, setNewCakeUnit] = useState("blech");
   const [newCakeIngredients, setNewCakeIngredients] = useState("");
   const [newCakeRecipe, setNewCakeRecipe] = useState("");
-  const [pendingSwaps, setPendingSwaps] = useState<PendingSwap[]>([]);
-  const [pendingClaims, setPendingClaims] = useState<PendingClaim[]>([]);
+  // Tauschanfragen und Freiwillige werden auf Home bestätigt, hier nur die Zahl.
+  const [openRequests, setOpenRequests] = useState(0);
+  // Schichten mit bestätigten Stunden: weder löschen noch umbesetzen (Migration 0043).
+  const [confirmedShiftIds, setConfirmedShiftIds] = useState<Set<string>>(new Set());
   const [swapLog, setSwapLog] = useState<SwapLogEntry[]>([]);
   // Ausschlüsse für die automatische Besetzung (Migration 0037). `exclusionsMissing`
   // = Tabelle existiert (noch) nicht — dann bleibt die Funktion nutzbar, nur
@@ -313,13 +297,11 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       supabase.from("availability_submissions").select("employee_id, submitted_at").eq("month", nextMonthStr),
       supabase
         .from("shift_swap_requests")
-        .select(
-          "id,status,shift_id,offered_to,shifts(date,shift_type),requested_by_employee:requested_by(name),offered_to_employee:offered_to(name)"
-        )
+        .select("id", { count: "exact", head: true })
         .eq("status", "accepted"),
       supabase
         .from("shift_claims")
-        .select("id,shift_id,employee_id,shifts(date,shift_type),claimant:employee_id(name)")
+        .select("id", { count: "exact", head: true })
         .eq("status", "pending"),
       supabase
         .from("shift_swap_log")
@@ -342,10 +324,14 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     setBakeTeamDays((teamDays.data as { day_of_week: number; bake_team_id: string }[]) || []);
     setDeadline(deadlineRes.data?.deadline ?? "");
     setSubmissions(submissionsRes.data || []);
-    setPendingSwaps((swapsRes.data as unknown as PendingSwap[]) || []);
-    setPendingClaims((claimsRes.data as unknown as PendingClaim[]) || []);
+    setOpenRequests((swapsRes.count ?? 0) + (claimsRes.count ?? 0));
     setSwapLog((swapLogRes.data as SwapLogEntry[]) || []);
     setSpecialDays((specialRes.data as SpecialDay[]) || []);
+    const { data: confirmed } = await supabase
+      .from("timesheet_entries")
+      .select("shift_id")
+      .in("shift_id", ((sh.data as ShiftRow[]) || []).map((s) => s.id));
+    setConfirmedShiftIds(new Set((confirmed || []).map((c) => c.shift_id)));
     // Bewusst getrennt von der großen Promise.all oben: fehlt die Tabelle noch
     // (Migration 0037 nicht angewendet), darf das nicht den ganzen Ladevorgang
     // der Planung scheitern lassen.
@@ -716,12 +702,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("shifts").update({ employee_id }).eq("id", id);
       if (error) {
-        alert(`Mitarbeiter konnte nicht zugewiesen werden: ${error.message}`);
+        fail("Mitarbeiter konnte nicht zugewiesen werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Mitarbeiter konnte nicht zugewiesen werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Mitarbeiter konnte nicht zugewiesen werden", e);
     }
   }
 
@@ -732,12 +718,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("shifts").update(patch).eq("id", id);
       if (error) {
-        alert(`Zeit konnte nicht geändert werden: ${error.message}`);
+        fail("Zeit konnte nicht geändert werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Zeit konnte nicht geändert werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Zeit konnte nicht geändert werden", e);
     }
   }
 
@@ -745,12 +731,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("shifts").delete().eq("id", id);
       if (error) {
-        alert(`Schicht konnte nicht gelöscht werden: ${error.message}`);
+        fail("Schicht konnte nicht gelöscht werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Schicht konnte nicht gelöscht werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Schicht konnte nicht gelöscht werden", e);
     }
   }
 
@@ -769,12 +755,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
         status: "draft"
       });
       if (error) {
-        alert(`Kuchen konnte nicht hinzugefügt werden: ${error.message}`);
+        fail("Kuchen konnte nicht hinzugefügt werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Kuchen konnte nicht hinzugefügt werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Kuchen konnte nicht hinzugefügt werden", e);
     }
   }
 
@@ -782,12 +768,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("bake_plan_entries").update(patch).eq("id", id);
       if (error) {
-        alert(`Backeintrag konnte nicht geändert werden: ${error.message}`);
+        fail("Backeintrag konnte nicht geändert werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Backeintrag konnte nicht geändert werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Backeintrag konnte nicht geändert werden", e);
     }
   }
 
@@ -795,12 +781,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("bake_plan_entries").delete().eq("id", id);
       if (error) {
-        alert(`Backeintrag konnte nicht gelöscht werden: ${error.message}`);
+        fail("Backeintrag konnte nicht gelöscht werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Backeintrag konnte nicht gelöscht werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Backeintrag konnte nicht gelöscht werden", e);
     }
   }
 
@@ -841,7 +827,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
         .eq("status", "draft")
         .select("employee_id");
       if (error) {
-        alert(`Dienstplan konnte nicht veröffentlicht werden: ${error.message}`);
+        fail("Dienstplan konnte nicht veröffentlicht werden", error);
         return;
       }
       const notifyIds = Array.from(
@@ -868,7 +854,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       );
       loadAll();
     } catch (e) {
-      alert(`Dienstplan konnte nicht veröffentlicht werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Dienstplan konnte nicht veröffentlicht werden", e);
     }
   }
 
@@ -892,7 +878,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
         .eq("status", "draft")
         .select("id, bake_team_id");
       if (error) {
-        alert(`Backplan konnte nicht veröffentlicht werden: ${error.message}`);
+        fail("Backplan konnte nicht veröffentlicht werden", error);
         return;
       }
       // Feedback: "Die Backplanung Benachrichtigung muss noch ergänzt werden"
@@ -917,61 +903,8 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       );
       loadAll();
     } catch (e) {
-      alert(`Backplan konnte nicht veröffentlicht werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Backplan konnte nicht veröffentlicht werden", e);
     }
-  }
-
-  async function confirmSwap(swap: PendingSwap) {
-    await supabase.from("shifts").update({ employee_id: swap.offered_to }).eq("id", swap.shift_id);
-    await supabase.from("shift_swap_requests").update({ status: "confirmed" }).eq("id", swap.id);
-    // Nur diese Stelle schreibt ins Schichttausch-Protokoll — eine normale
-    // Zuweisung/Zeitänderung durch den Admin (assignShift(), updateShiftTime())
-    // bleibt bewusst unprotokolliert (Feedback: "Das Änderungsprotokoll wird
-    // auch nur für Schichten gebraucht die getauscht werden nicht für
-    // Schichten die vom Admin geändert wurden").
-    if (swap.shifts) {
-      await supabase.from("shift_swap_log").insert({
-        shift_id: swap.shift_id,
-        date: swap.shifts.date,
-        change_summary: `${swap.requested_by_employee?.name ?? "?"} → ${swap.offered_to_employee?.name ?? "?"} (${
-          swap.shifts.shift_type === "frueh" ? "Früh" : "Spät"
-        })`
-      });
-    }
-    loadAll();
-  }
-
-  async function declineSwap(swapId: string) {
-    await supabase.from("shift_swap_requests").update({ status: "declined" }).eq("id", swapId);
-    loadAll();
-  }
-
-  // Feedback: "Dort soll dann ein Button hin mit dem ich sagen kann, dass
-  // ich die Schicht übernehmen kann" — bestätigt wie bei confirmSwap() erst
-  // der Admin die tatsächliche Zuweisung. Mehrere Kolleg:innen können sich
-  // für dieselbe offene Schicht melden; bei Bestätigung werden die übrigen
-  // offenen Meldungen für diese Schicht automatisch zurückgezogen, damit sie
-  // nicht als "wartet auf Bestätigung" hängen bleiben.
-  async function confirmClaim(claim: PendingClaim) {
-    await supabase.from("shifts").update({ employee_id: claim.employee_id }).eq("id", claim.shift_id);
-    await supabase
-      .from("shift_claims")
-      .update({ status: "confirmed", responded_at: new Date().toISOString() })
-      .eq("id", claim.id);
-    await supabase
-      .from("shift_claims")
-      .update({ status: "cancelled", responded_at: new Date().toISOString() })
-      .eq("shift_id", claim.shift_id)
-      .eq("status", "pending");
-    loadAll();
-  }
-
-  async function declineClaim(claimId: string) {
-    await supabase
-      .from("shift_claims")
-      .update({ status: "declined", responded_at: new Date().toISOString() })
-      .eq("id", claimId);
-    loadAll();
   }
 
   // --- Automatische Dienstplan-Besetzung (lib/autoPlan.ts, Migration 0037) ---
@@ -1003,13 +936,13 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
           : { kind: "together", employee_id: exclEmployee, other_employee_id: exclValue };
       const { error } = await supabase.from("planning_exclusions").insert(row);
       if (error) {
-        alert(`Ausschluss konnte nicht gespeichert werden: ${error.message}`);
+        fail("Ausschluss konnte nicht gespeichert werden", error);
         return;
       }
       setExclValue("");
       loadAll();
     } catch (e) {
-      alert(`Ausschluss konnte nicht gespeichert werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Ausschluss konnte nicht gespeichert werden", e);
     }
   }
 
@@ -1017,12 +950,12 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     try {
       const { error } = await supabase.from("planning_exclusions").delete().eq("id", id);
       if (error) {
-        alert(`Ausschluss konnte nicht gelöscht werden: ${error.message}`);
+        fail("Ausschluss konnte nicht gelöscht werden", error);
         return;
       }
       loadAll();
     } catch (e) {
-      alert(`Ausschluss konnte nicht gelöscht werden: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Ausschluss konnte nicht gelöscht werden", e);
     }
   }
 
@@ -1109,17 +1042,17 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       const results = await Promise.all(updates);
       const failed = results.find((r) => r.error);
       if (failed?.error) {
-        alert(`Nicht alle Schichten konnten zugewiesen werden: ${failed.error.message}`);
+        fail("Nicht alle Schichten konnten zugewiesen werden", failed.error);
       }
       if (inserts.length > 0) {
         const { error } = await supabase.from("shifts").insert(inserts);
         if (error) {
-          alert(`Neue Schichten konnten nicht angelegt werden: ${error.message}`);
+          fail("Neue Schichten konnten nicht angelegt werden", error);
         }
       }
       loadAll();
     } catch (e) {
-      alert(`Automatische Besetzung fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+      fail("Automatische Besetzung fehlgeschlagen", e);
     } finally {
       setAutoPlanning(false);
     }
@@ -1158,6 +1091,27 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     const { date } = planSheet;
     const dow = isoDayOfWeek(parseDateStr(date));
     const specialDay = specialDays.find((sd) => sd.date === date);
+
+    if (sheetShift && confirmedShiftIds.has(sheetShift.id)) {
+      return (
+        <Sheet
+          title={fmtDayLong(date)}
+          subtitle={`${shiftLabel(sheetShift.shift_type, sheetShift.role_tag)}, ${fmtRange(sheetShift.start_time, sheetShift.end_time)}`}
+          onClose={closePlanSheet}
+        >
+          <p>
+            <span className="strong">{employeeName(sheetShift.employee_id ?? "")}</span> hat für diese Schicht schon Stunden
+            bestätigt. Deshalb lässt sie sich nicht mehr umbesetzen oder löschen.
+          </p>
+          <p className="hint">Stimmt die Person nicht, lösche zuerst die Bestätigung im Stundenzettel.</p>
+          <div className="actions" style={{ marginTop: 16 }}>
+            <Link to="/admin/stundenzettel" className="btn quiet">
+              Zum Stundenzettel
+            </Link>
+          </div>
+        </Sheet>
+      );
+    }
 
     if (sheetShift) {
       return (
@@ -1309,22 +1263,14 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
             Zuweisungen bleiben, das Ergebnis ist ein Entwurf.
           </p>
 
-          {pendingSwaps.length > 0 && (
-            <section className="section" style={{ marginBottom: 24 }}>
-              <h2>Schichttausch bestätigen</h2>
-              {pendingSwaps.map((s) => (
-                <SwapRequest key={s.id} swap={s} onConfirm={() => confirmSwap(s)} onDecline={() => declineSwap(s.id)} />
-              ))}
-            </section>
-          )}
-
-          {pendingClaims.length > 0 && (
-            <section className="section" style={{ marginBottom: 24 }}>
-              <h2>Freiwillige für offene Schichten</h2>
-              {pendingClaims.map((c) => (
-                <ClaimRequest key={c.id} claim={c} onConfirm={() => confirmClaim(c)} onDecline={() => declineClaim(c.id)} />
-              ))}
-            </section>
+          {openRequests > 0 && (
+            <Link to="/home" className="row" style={{ marginBottom: 16 }}>
+              <span className="grow strong">
+                {openRequests} {openRequests === 1 ? "Anfrage" : "Anfragen"} offen
+              </span>
+              <span className="end">Auf Home bestätigen</span>
+              <IconChevronRight />
+            </Link>
           )}
 
           <table className="plan">

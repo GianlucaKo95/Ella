@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { fetchAppSettings, notifyAdmins, supabase, type Employee } from "../lib/supabase";
+import { fail } from "../lib/errors";
 import { icsFeedUrl } from "../lib/ics";
 import {
   DAY_NAMES,
@@ -106,7 +107,7 @@ export function Kalender({ employee }: { employee: Employee }) {
         `${employee.name} kann die offene Schicht übernehmen (${fmtDayShort(shift.date)} ${typeLabel(shift.shift_type)})`
       );
     } else {
-      alert(`Konnte nicht gemeldet werden: ${error.message}`);
+      fail("Konnte nicht gemeldet werden", error);
     }
     setClaimSubmitting(null);
   }
@@ -141,7 +142,7 @@ export function Kalender({ employee }: { employee: Employee }) {
       setSwapPickerFor(null);
       setSwapTarget("");
     } else {
-      alert(`Die Schicht konnte nicht angeboten werden: ${error.message}`);
+      fail("Die Schicht konnte nicht angeboten werden", error);
     }
   }
 
@@ -223,13 +224,6 @@ export function Kalender({ employee }: { employee: Employee }) {
         onNext={() => setMonthStart((m) => addMonths(m, 1))}
         onToday={() => setMonthStart(monthStartOf(new Date()))}
       />
-      <p className="soft" style={{ margin: 0 }}>
-        {ownShiftCount} {ownShiftCount === 1 ? "Schicht" : "Schichten"}, voraussichtlich {fmtHours(projectedHours)} Stunden
-        <span className="sub">
-          Abrechnungszeitraum {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
-        </span>
-      </p>
-
       <div className="cal">
         {DAY_NAMES.map((d) => (
           <span className="cal-wd" key={d}>
@@ -353,7 +347,16 @@ export function Kalender({ employee }: { employee: Employee }) {
       )}
 
       <section className="section">
-        <a className="btn text flush" href={icsFeedUrl(employee.id)} style={{ textDecoration: "none" }}>
+        <h2>
+          Abrechnungszeitraum {formatDayMonth(period.start)}–{formatDayMonth(period.end)}
+        </h2>
+        <p className="soft" style={{ margin: "4px 0 0" }}>
+          {ownShiftCount} {ownShiftCount === 1 ? "Schicht" : "Schichten"}, laut Dienstplan {fmtHours(projectedHours)} Stunden
+        </p>
+      </section>
+
+      <section className="section">
+        <a className="btn text flush" href={icsFeedUrl(employee.id)}>
           <IconCalendar />
           Meinen Kalender abonnieren
         </a>
