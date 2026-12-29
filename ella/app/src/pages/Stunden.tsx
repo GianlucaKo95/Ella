@@ -3,7 +3,7 @@ import { supabase, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import { billingPeriod, toDateStr } from "../lib/dates";
 import { fmtDayShort, fmtHours, fmtRange } from "../lib/format";
-import { dayLabel, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
+import { dayLabel, fetchBakeDays, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
 import { IconChevronDown } from "../components/icons";
 import { TimesheetForm, type TimesheetValues } from "../components/TimesheetForm";
 import { HoursHistory } from "../components/HoursHistory";
@@ -30,7 +30,8 @@ type TimesheetEntry = {
 };
 
 // Selbst eingetragene Zeit ohne geplante Schicht, mit eigenem Datum.
-type OwnEntry = Omit<TimesheetEntry, "shift_id"> & { date: string };
+// `is_baking`: Backzeit zu einem Backtag der eigenen Truppe (Migration 0045).
+type OwnEntry = Omit<TimesheetEntry, "shift_id"> & { date: string; is_baking?: boolean };
 
 // Was gerade bearbeitet wird: Schicht-ID, Eintrags-ID oder "new".
 const NEW = "new";
@@ -53,6 +54,8 @@ export function Stunden({ employee }: { employee: Employee }) {
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [entries, setEntries] = useState<Record<string, TimesheetEntry>>({});
   const [ownEntries, setOwnEntries] = useState<OwnEntry[]>([]);
+  const [bakeDates, setBakeDates] = useState<string[]>([]);
+  const [bakeFailed, setBakeFailed] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -72,6 +75,13 @@ export function Stunden({ employee }: { employee: Employee }) {
       .then(({ data }) => {
         if (run === latestLoad.current) setOwnEntries((data as OwnEntry[]) || []);
       });
+
+    const periodEnd = toDateStr(period.end);
+    fetchBakeDays(toDateStr(period.start), periodEnd < todayStr ? periodEnd : todayStr, employee.bake_team_id).then(({ days, error }) => {
+      if (run !== latestLoad.current) return;
+      setBakeDates(days.map((d) => d.date));
+      setBakeFailed(!!error);
+    });
 
     const { data: shiftData, error: shiftError } = await supabase
       .from("shifts")
@@ -110,7 +120,7 @@ export function Stunden({ employee }: { employee: Employee }) {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period, employee.id]);
+  }, [period, employee.id, employee.bake_team_id]);
 
   function finish(error: { message: string } | null) {
     if (error) {
@@ -139,6 +149,14 @@ export function Stunden({ employee }: { employee: Employee }) {
     finish(error);
   }
 
+  async function saveBaking(date: string, entry: OwnEntry | null, values: TimesheetValues) {
+    const row = { ...values, employee_id: employee.id, date, is_baking: true, updated_at: new Date().toISOString() };
+    const { error } = entry
+      ? await supabase.from("timesheet_entries").update(row).eq("id", entry.id)
+      : await supabase.from("timesheet_entries").insert(row);
+    finish(error);
+  }
+
   async function deleteOwnEntry(entry: OwnEntry) {
     if (!confirm(`Eintrag am ${fmtDayShort(entry.date)} löschen?`)) return;
     const { error } = await supabase.from("timesheet_entries").delete().eq("id", entry.id);
@@ -151,19 +169,50 @@ export function Stunden({ employee }: { employee: Employee }) {
       const saved = group.map((s) => entries[s.id]).filter(Boolean);
       const entry = mergeEntries(saved);
       const byAdmin = saved.some((e) => e.edited_by && e.edited_by !== employee.id);
-      return { key: group[0].id, sort: group[0].date + group[0].start_time, group, own: null, entry, byAdmin, complete: saved.length === group.length };
+      return {
+        key: group[0].id,
+        date: group[0].date,
+        time: group[0].start_time,
+        label: dayLabel(group),
+        group,
+        baking: false,
+        own: null,
+        entry,
+        byAdmin,
+        complete: saved.length === group.length
+      };
     });
-    const added = ownEntries.map((own) => ({
-      key: own.id,
-      sort: own.date + own.actual_start,
+    const fromOwn = (own: OwnEntry) => ({
+      key: own.is_baking ? `bake-${own.date}` : own.id,
+      date: own.date,
+      time: own.actual_start,
+      label: own.is_baking ? "Backen" : "Zusätzlich",
       group: null,
+      baking: !!own.is_baking,
       own,
       entry: own,
       byAdmin: !!own.edited_by && own.edited_by !== employee.id,
       complete: true
-    }));
-    return [...planned, ...added].sort((a, b) => a.sort.localeCompare(b.sort));
-  }, [shifts, entries, ownEntries, employee.id]);
+    });
+    const baked = new Set(ownEntries.filter((e) => e.is_baking).map((e) => e.date));
+    const openBakes = bakeDates
+      .filter((date) => !baked.has(date))
+      .map((date) => ({
+        key: `bake-${date}`,
+        date,
+        time: "",
+        label: "Backen",
+        group: null,
+        baking: true,
+        own: null,
+        entry: null,
+        byAdmin: false,
+        complete: false
+      }));
+    return [...planned, ...ownEntries.map(fromOwn), ...openBakes].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  }, [shifts, entries, ownEntries, bakeDates, employee.id]);
+  // Backtermine haben keine geplante Uhrzeit: die zuletzt eingetragene vorschlagen.
+  const lastBaking = ownEntries.filter((e) => e.is_baking).sort((a, b) => b.date.localeCompare(a.date))[0];
   const totalHours = items.reduce((sum, i) => sum + (i.entry ? netHours(i.entry) : 0), 0);
   const openCount = items.filter((i) => !i.complete).length;
 
@@ -173,10 +222,11 @@ export function Stunden({ employee }: { employee: Employee }) {
         initial={entry ?? { actual_start: "09:00", actual_end: "12:00", break_minutes: 0, note: null }}
         initialDate={entry?.date ?? todayStr}
         dateRange={{ min: currentStart, max: todayStr }}
-        markedDates={new Set(shifts.map((s) => s.date))}
-        shiftsOn={(date) =>
-          groupShifts(shifts.filter((s) => s.date === date)).map((g) => `${dayLabel(g)} ${fmtRange(plannedStart(g), plannedEnd(g))}`)
-        }
+        markedDates={new Set([...shifts.map((s) => s.date), ...bakeDates])}
+        shiftsOn={(date) => [
+          ...groupShifts(shifts.filter((s) => s.date === date)).map((g) => `${dayLabel(g)} ${fmtRange(plannedStart(g), plannedEnd(g))}`),
+          ...(bakeDates.includes(date) ? ["Backen"] : [])
+        ]}
         notePlaceholder="z. B. eingesprungen, Einkauf"
         onSave={(values, date) => saveOwnEntry(entry?.id ?? null, values, date)}
         onCancel={() => setEditingId(null)}
@@ -192,14 +242,14 @@ export function Stunden({ employee }: { employee: Employee }) {
         {period && (
           <p>
             {fmtHours(totalHours)} Stunden eingetragen
-            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} ${locked ? "nicht bestätigt" : "noch offen"}`}
+            {openCount > 0 && `, ${openCount} ${locked ? "nicht bestätigt" : "noch offen"}`}
           </p>
         )}
       </div>
       <p className="hint">
         {locked
-          ? "Dieser Zeitraum ist abgeschlossen und lässt sich nicht mehr ändern. Nicht bestätigte Schichten zählen mit 0 Stunden."
-          : "Bestätige nach jeder Schicht, wie lange du wirklich gearbeitet hast, spätestens am letzten Tag des Zeitraums. Ohne Eintrag zählt die Schicht mit 0 Stunden."}
+          ? "Dieser Zeitraum ist abgeschlossen und lässt sich nicht mehr ändern. Nicht Bestätigtes zählt mit 0 Stunden."
+          : `Bestätige nach jeder Schicht${employee.bake_team_id ? " und jedem Backtermin" : ""}, wie lange du wirklich gearbeitet hast, spätestens am letzten Tag des Zeitraums. Ohne Eintrag zählen 0 Stunden.`}
       </p>
       <div className="actions" style={{ marginBottom: 20 }}>
         {isCurrent && (
@@ -214,23 +264,23 @@ export function Stunden({ employee }: { employee: Employee }) {
         )}
       </div>
 
-      {loadFailed && (
+      {(loadFailed || bakeFailed) && (
         <p className="alert" role="alert">
           Die Stunden konnten nicht vollständig geladen werden. Bitte lade die Seite neu.
         </p>
       )}
-      {period && !loadFailed && items.length === 0 && <p className="empty">Keine vergangenen Schichten in diesem Zeitraum</p>}
+      {period && !loadFailed && items.length === 0 && <p className="empty">Noch nichts zu bestätigen in diesem Zeitraum</p>}
 
       {items.length > 0 && (
         <div className="fold list">
-          {items.map(({ key, group, own, entry, byAdmin, complete }) => {
+          {items.map(({ key, date, label, group, baking, own, entry, byAdmin, complete }) => {
             const editing = editingId === key;
             const content = (
               <>
                 <span className="grow">
-                  {group ? `${fmtDayShort(group[0].date)} ${dayLabel(group)}` : `${fmtDayShort(own!.date)} Zusätzlich`}
+                  {fmtDayShort(date)} {label}
                   <span className="sub">
-                    {entry ? entrySummary(entry) : `geplant ${fmtRange(plannedStart(group!), plannedEnd(group!))}`}
+                    {entry ? entrySummary(entry) : group ? `geplant ${fmtRange(plannedStart(group), plannedEnd(group))}` : "laut Backplan"}
                   </span>
                   {entry?.note && <span className="sub">{entry.note}</span>}
                   {byAdmin && <span className="sub">vom Admin bearbeitet</span>}
@@ -278,6 +328,19 @@ export function Stunden({ employee }: { employee: Employee }) {
                         onSave={(values) => saveEntry(group, values)}
                         onCancel={() => setEditingId(null)}
                       />
+                    ) : baking ? (
+                      <TimesheetForm
+                        initial={{
+                          actual_start: (own ?? lastBaking)?.actual_start ?? "09:00",
+                          actual_end: (own ?? lastBaking)?.actual_end ?? "12:00",
+                          break_minutes: own?.break_minutes ?? 0,
+                          note: own?.note ?? null
+                        }}
+                        notePlaceholder="z. B. Teig vorbereitet"
+                        onSave={(values) => saveBaking(date, own, values)}
+                        onCancel={() => setEditingId(null)}
+                        onDelete={own ? () => deleteOwnEntry(own) : undefined}
+                      />
                     ) : (
                       ownForm(own)
                     )}
@@ -292,6 +355,7 @@ export function Stunden({ employee }: { employee: Employee }) {
       {historyOpen && billing.startDay !== null && (
         <HoursHistory
           employeeId={employee.id}
+          bakeTeamId={employee.bake_team_id}
           startDay={billing.startDay}
           firstDay={billing.firstDay}
           onSelect={(start) => {

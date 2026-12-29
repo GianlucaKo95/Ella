@@ -1,5 +1,6 @@
 import { hoursBetween, timeToMinutes } from "./dates";
 import { typeLabel, type ShiftType } from "./format";
+import { supabase } from "./supabase";
 
 // Wer Früh und Spät am selben Tag hat, ist ganztags da und bestätigt das mit
 // einem Eintrag. Gespeichert wird weiter eine Zeile je Schicht (darauf bauen
@@ -57,4 +58,26 @@ export function splitEntry<V extends Worked>(group: DayShift[], values: V): (V &
     from = to;
     return row;
   });
+}
+
+/**
+ * Veröffentlichte Backtage je Truppe, gleiche Logik wie im Kalender. Wer in der
+ * Truppe ist, hat an dem Tag gebacken und bestätigt dafür seine Zeit
+ * (`timesheet_entries.is_baking`, höchstens ein Eintrag pro Person und Tag).
+ */
+export async function fetchBakeDays(from: string, to: string, teamId?: string | null) {
+  if (teamId === null) return { days: [] as { date: string; teamId: string }[], error: null };
+  let query = supabase
+    .from("bake_plan_entries")
+    .select("date,bake_team_id")
+    .eq("status", "published")
+    .not("bake_team_id", "is", null)
+    .gte("date", from)
+    .lte("date", to)
+    .order("date");
+  if (teamId) query = query.eq("bake_team_id", teamId);
+  const { data, error } = await query;
+  // Mehrere Kuchen am selben Tag sind ein Backtag.
+  const unique = new Map((data ?? []).map((b) => [`${b.date} ${b.bake_team_id}`, { date: b.date as string, teamId: b.bake_team_id as string }]));
+  return { days: [...unique.values()], error };
 }

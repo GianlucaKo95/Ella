@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import { toDateStr } from "../lib/dates";
-import { dayLabel, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
+import { dayLabel, fetchBakeDays, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
 import { downloadCsv } from "../lib/csv";
 import { fmtDayLong, fmtDayShort, fmtHours, fmtRange } from "../lib/format";
 import { useBillingPeriod } from "../lib/useBillingPeriod";
@@ -35,22 +35,27 @@ type OwnEntry = Omit<TimesheetEntry, "shift_id"> & {
   date: string;
   employee_id: string;
   employees: { name: string } | null;
+  is_baking?: boolean; // Backzeit (Migration 0045)
 };
 
-type EmployeeOption = { id: string; name: string; active: boolean };
+type EmployeeOption = { id: string; name: string; active: boolean; bake_team_id: string | null };
 
 type Row = {
   key: string;
   date: string;
   employeeId: string;
   name: string;
-  shifts: ShiftRow[] | null; // Früh und Spät am selben Tag zusammen, null = zusätzliche Zeit
+  shifts: ShiftRow[] | null; // Früh und Spät am selben Tag zusammen, null = Backen oder zusätzliche Zeit
+  baking: boolean; // Backtag der Truppe laut veröffentlichtem Backplan
   entryIds: string[];
   byAdmin: boolean;
   entry: Omit<TimesheetEntry, "shift_id"> | null;
   hours: number; // nur Eingetragenes zählt, ohne Bestätigung 0
   confirmed: boolean;
 };
+
+const rowLabel = (r: Row) => (r.shifts ? dayLabel(r.shifts) : r.baking ? "Backen" : "Zusätzlich");
+const isExtra = (r: Row) => !r.shifts && !r.baking;
 
 export function AdminStundenzettel() {
   const billing = useBillingPeriod();
@@ -68,7 +73,7 @@ export function AdminStundenzettel() {
   useEffect(() => {
     supabase
       .from("employees")
-      .select("id,name,active")
+      .select("id,name,active,bake_team_id")
       // Auch Deaktivierte: ihre letzten Stunden müssen noch abgerechnet werden.
       .order("active", { ascending: false })
       .order("name")
@@ -119,6 +124,16 @@ export function AdminStundenzettel() {
     const { data: ownData, error: ownError } = await ownQuery;
     failed ||= !!ownError;
 
+    const today = toDateStr(new Date());
+    const end = toDateStr(period.end);
+    let teamQuery = supabase.from("employees").select("id,name,bake_team_id").eq("active", true).not("bake_team_id", "is", null);
+    if (employeeFilter) teamQuery = teamQuery.eq("id", employeeFilter);
+    const [bakes, { data: bakers, error: bakerError }] = await Promise.all([
+      fetchBakeDays(toDateStr(period.start), end < today ? end : today),
+      teamQuery
+    ]);
+    failed ||= !!bakes.error || !!bakerError;
+
     const built: Row[] = groupShifts(shiftList).map((group) => {
       const saved = group.map((s) => entryMap[s.id]).filter(Boolean);
       const entry = mergeEntries(saved);
@@ -129,6 +144,7 @@ export function AdminStundenzettel() {
         employeeId: first.employee_id,
         name: first.employees?.name ?? "–",
         shifts: group,
+        baking: false,
         entryIds: saved.map((e) => e.id),
         byAdmin: saved.some((e) => !!e.edited_by && e.edited_by !== first.employee_id),
         entry,
@@ -143,6 +159,7 @@ export function AdminStundenzettel() {
         employeeId: own.employee_id,
         name: own.employees?.name ?? "–",
         shifts: null,
+        baking: !!own.is_baking,
         entryIds: [own.id],
         byAdmin: !!own.edited_by && own.edited_by !== own.employee_id,
         entry: own,
@@ -150,7 +167,26 @@ export function AdminStundenzettel() {
         confirmed: true
       });
     }
-    const startOf = (r: Row) => r.date + (r.shifts?.[0].start_time ?? r.entry!.actual_start);
+    const baked = new Set(built.filter((r) => r.baking).map((r) => `${r.date} ${r.employeeId}`));
+    for (const day of bakes.days) {
+      for (const person of bakers ?? []) {
+        if (person.bake_team_id !== day.teamId || baked.has(`${day.date} ${person.id}`)) continue;
+        built.push({
+          key: `bake-${day.date}-${person.id}`,
+          date: day.date,
+          employeeId: person.id,
+          name: person.name,
+          shifts: null,
+          baking: true,
+          entryIds: [],
+          byAdmin: false,
+          entry: null,
+          hours: 0,
+          confirmed: false
+        });
+      }
+    }
+    const startOf = (r: Row) => r.date + (r.shifts?.[0].start_time ?? r.entry?.actual_start ?? "");
     built.sort((x, y) => startOf(x).localeCompare(startOf(y)));
     if (run !== latestLoad.current) return;
     setRows(built);
@@ -169,7 +205,7 @@ export function AdminStundenzettel() {
       const key = r.employeeId;
       const cur = map.get(key) ?? { name: r.name, hours: 0, confirmedCount: 0, openCount: 0, ownCount: 0 };
       cur.hours += r.hours;
-      if (!r.shifts) cur.ownCount += 1;
+      if (isExtra(r)) cur.ownCount += 1;
       else if (r.confirmed) cur.confirmedCount += 1;
       else cur.openCount += 1;
       map.set(key, cur);
@@ -179,7 +215,7 @@ export function AdminStundenzettel() {
 
   const grandTotal = useMemo(() => rows.reduce((sum, r) => sum + r.hours, 0), [rows]);
   const openCount = rows.filter((r) => !r.confirmed).length;
-  const ownHours = rows.filter((r) => !r.shifts).reduce((sum, r) => sum + r.hours, 0);
+  const ownHours = rows.filter(isExtra).reduce((sum, r) => sum + r.hours, 0);
 
   // Admins sind nicht an den laufenden Zeitraum gebunden, gerade abgeschlossene
   // müssen sich noch korrigieren lassen.
@@ -198,7 +234,11 @@ export function AdminStundenzettel() {
       ? await supabase
           .from("timesheet_entries")
           .upsert(splitEntry(row.shifts, { ...base, employee_id: row.employeeId }), { onConflict: "shift_id" })
-      : await supabase.from("timesheet_entries").update({ ...base, date }).eq("id", row.entry!.id);
+      : row.entry
+        ? await supabase.from("timesheet_entries").update({ ...base, date }).eq("id", row.entry.id)
+        : await supabase
+            .from("timesheet_entries")
+            .insert({ ...base, employee_id: row.employeeId, date: row.date, is_baking: true });
     finish(error);
   }
 
@@ -208,8 +248,8 @@ export function AdminStundenzettel() {
   }
 
   async function deleteRow(row: Row) {
-    const what = row.shifts ? "Bestätigung" : "Eintrag";
-    const effect = row.shifts ? " Die Schicht zählt dann mit 0 Stunden." : "";
+    const what = isExtra(row) ? "Eintrag" : "Bestätigung";
+    const effect = isExtra(row) ? "" : ` ${row.baking ? "Der Backtermin" : "Die Schicht"} zählt dann mit 0 Stunden.`;
     if (!confirm(`${what} von ${row.name} am ${fmtDayShort(row.date)} löschen?${effect}`)) return;
     const { error } = await supabase.from("timesheet_entries").delete().in("id", row.entryIds);
     finish(error);
@@ -220,7 +260,7 @@ export function AdminStundenzettel() {
     min: toDateStr(period.start),
     max: toDateStr(period.end) < todayStr ? toDateStr(period.end) : todayStr
   };
-  const shiftsOf = (employeeId: string) => rows.filter((r) => r.shifts && r.employeeId === employeeId);
+  const plannedOf = (employeeId: string) => rows.filter((r) => !isExtra(r) && r.employeeId === employeeId);
 
   function exportCsv() {
     if (!period) return;
@@ -228,12 +268,12 @@ export function AdminStundenzettel() {
     const body = rows.map((r) => [
       r.date,
       r.name,
-      r.shifts ? dayLabel(r.shifts) : "Zusätzlich",
+      rowLabel(r),
       r.entry ? r.entry.actual_start.slice(0, 5) : "",
       r.entry ? r.entry.actual_end.slice(0, 5) : "",
       r.entry ? r.entry.break_minutes : "",
       r.hours.toFixed(2).replace(".", ","),
-      r.byAdmin ? "vom Admin bearbeitet" : !r.shifts ? "selbst eingetragen" : r.confirmed ? "ja" : r.entry ? "teilweise" : "nein",
+      r.byAdmin ? "vom Admin bearbeitet" : isExtra(r) ? "selbst eingetragen" : r.confirmed ? "ja" : r.entry ? "teilweise" : "nein",
       r.entry?.note ?? ""
     ]);
     const filename = `stundenzettel_${toDateStr(period.start)}_bis_${toDateStr(period.end)}${employeeFilter ? "_" + (employeeOptions.find((e) => e.id === employeeFilter)?.name ?? "") : ""}.csv`;
@@ -247,8 +287,8 @@ export function AdminStundenzettel() {
         {period && (
           <p>
             {fmtHours(grandTotal)} Stunden gesamt
-            {openCount > 0 && `, ${openCount} ${openCount === 1 ? "Schicht" : "Schichten"} nicht bestätigt`}
-            {ownHours > 0 && <span className="sub">davon {fmtHours(ownHours)} Stunden zusätzlich zu den Schichten</span>}
+            {openCount > 0 && `, ${openCount} nicht bestätigt`}
+            {ownHours > 0 && <span className="sub">davon {fmtHours(ownHours)} Stunden zusätzlich</span>}
           </p>
         )}
       </div>
@@ -266,7 +306,7 @@ export function AdminStundenzettel() {
           CSV exportieren
         </button>
       </div>
-      <p className="hint">Nicht bestätigte Schichten zählen mit 0 Stunden und sind im Export markiert.</p>
+      <p className="hint">Nicht bestätigte Schichten und Backtermine zählen mit 0 Stunden und sind im Export markiert.</p>
 
       {range && range.min <= range.max && (
         <button
@@ -321,7 +361,7 @@ export function AdminStundenzettel() {
                 <span className="grow">
                   {r.name}
                   <span className="sub">
-                    {fmtDayShort(r.date)} {r.shifts ? dayLabel(r.shifts) : "Zusätzlich"}
+                    {fmtDayShort(r.date)} {rowLabel(r)}
                     {r.entry && `, ${fmtRange(r.entry.actual_start, r.entry.actual_end)}`}
                   </span>
                   {r.entry && r.entry.break_minutes > 0 && <span className="sub">{r.entry.break_minutes} Min. Pause</span>}
@@ -343,9 +383,7 @@ export function AdminStundenzettel() {
         <Sheet
           title={editing.name}
           subtitle={
-            editing.shifts
-              ? `${fmtDayLong(editing.date)}, ${dayLabel(editing.shifts)}`
-              : "Zusätzliche Zeit"
+            isExtra(editing) ? "Zusätzliche Zeit" : `${fmtDayLong(editing.date)}, ${rowLabel(editing)}`
           }
           onClose={() => setEditing(null)}
         >
@@ -359,12 +397,12 @@ export function AdminStundenzettel() {
                     break_minutes: editing.entry?.break_minutes ?? 0,
                     note: editing.entry?.note ?? null
                   }
-                : editing.entry!
+                : editing.entry ?? { actual_start: "09:00", actual_end: "12:00", break_minutes: 0, note: null }
             }
             initialDate={editing.date}
-            dateRange={editing.shifts ? undefined : range ?? undefined}
+            dateRange={isExtra(editing) ? range ?? undefined : undefined}
             notePlaceholder="z. B. nachgetragen nach Rücksprache"
-            deleteLabel={editing.shifts ? "Bestätigung löschen" : "Löschen"}
+            deleteLabel={isExtra(editing) ? "Löschen" : "Bestätigung löschen"}
             onSave={(values, date) => saveRow(editing, values, date)}
             onCancel={() => setEditing(null)}
             onDelete={editing.entry ? () => deleteRow(editing) : undefined}
@@ -389,11 +427,11 @@ export function AdminStundenzettel() {
             initial={{ actual_start: "09:00", actual_end: "12:00", break_minutes: 0, note: null }}
             initialDate={range.max}
             dateRange={range}
-            markedDates={new Set(shiftsOf(newEmployeeId).map((r) => r.date))}
+            markedDates={new Set(plannedOf(newEmployeeId).map((r) => r.date))}
             shiftsOn={(date) =>
-              shiftsOf(newEmployeeId)
+              plannedOf(newEmployeeId)
                 .filter((r) => r.date === date)
-                .map((r) => `${dayLabel(r.shifts!)} ${fmtRange(plannedStart(r.shifts!), plannedEnd(r.shifts!))}`)
+                .map((r) => (r.shifts ? `${rowLabel(r)} ${fmtRange(plannedStart(r.shifts), plannedEnd(r.shifts))}` : rowLabel(r)))
             }
             notePlaceholder="z. B. eingesprungen, Einkauf"
             disabled={!newEmployeeId}

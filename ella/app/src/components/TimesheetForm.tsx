@@ -70,8 +70,8 @@ export function TimesheetForm({
       )}
       {sameDay.length > 0 && (
         <p className="hint">
-          An dem Tag gibt es schon eine Schicht: {joinNames(sameDay)}. Trag hier nur zusätzliche Zeit ein. Hat die Schicht
-          länger gedauert, ändere sie in der Liste.
+          Der Tag steht schon in der Liste: {joinNames(sameDay)}. Trag hier nur zusätzliche Zeit ein. Hat es länger gedauert,
+          ändere den Eintrag in der Liste.
         </p>
       )}
       <div className="time-range">

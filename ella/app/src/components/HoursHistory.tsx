@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { billingPeriod, parseDateStr, toDateStr } from "../lib/dates";
 import { fmtHours, fmtPeriod } from "../lib/format";
-import { groupShifts, mergeEntries, netHours } from "../lib/workDays";
+import { fetchBakeDays, groupShifts, mergeEntries, netHours } from "../lib/workDays";
 import { IconChevronRight } from "./icons";
 import { Sheet } from "./ui";
 
@@ -12,12 +12,14 @@ type PeriodSum = { start: Date; end: Date; hours: number; open: number };
 // Gezählt wird wie im Seitenkopf: eingetragene Stunden, offene Schichten separat.
 export function HoursHistory({
   employeeId,
+  bakeTeamId,
   startDay,
   firstDay,
   onSelect,
   onClose
 }: {
   employeeId: string;
+  bakeTeamId: string | null;
   startDay: number;
   firstDay: string | null;
   onSelect: (periodStart: Date) => void;
@@ -39,12 +41,13 @@ export function HoursHistory({
         .order("date", { ascending: false }),
       supabase
         .from("timesheet_entries")
-        .select("shift_id,date,actual_start,actual_end,break_minutes")
+        .select("*")
         .eq("employee_id", employeeId)
-        .order("submitted_at", { ascending: false })
-    ]).then(([shiftRes, entryRes]) => {
+        .order("submitted_at", { ascending: false }),
+      fetchBakeDays(firstDay ?? "2000-01-01", toDateStr(new Date()), bakeTeamId)
+    ]).then(([shiftRes, entryRes, bakes]) => {
       if (cancelled) return;
-      if (shiftRes.error || entryRes.error) {
+      if (shiftRes.error || entryRes.error || bakes.error) {
         setFailed(true);
         return;
       }
@@ -64,15 +67,17 @@ export function HoursHistory({
         if (saved.length < group.length) sum.open += 1;
       }
       for (const e of entryRes.data) if (!e.shift_id && (!firstDay || e.date >= firstDay)) sumFor(e.date).hours += netHours(e);
+      const baked = new Set(entryRes.data.filter((e) => e.is_baking).map((e) => e.date));
+      for (const { date } of bakes.days) if (!baked.has(date)) sumFor(date).open += 1;
       setPeriods([...sums.values()].sort((a, b) => b.start.getTime() - a.start.getTime()));
     });
     return () => {
       cancelled = true;
     };
-  }, [employeeId, startDay, firstDay]);
+  }, [employeeId, bakeTeamId, startDay, firstDay]);
 
   return (
-    <Sheet title="Frühere Stunden" subtitle="Tippe auf einen Zeitraum, um die einzelnen Schichten zu sehen" onClose={onClose}>
+    <Sheet title="Frühere Stunden" subtitle="Tippe auf einen Zeitraum, um die einzelnen Zeiten zu sehen" onClose={onClose}>
       {failed && (
         <p className="alert" role="alert">
           Die früheren Stunden konnten nicht geladen werden.
@@ -87,7 +92,7 @@ export function HoursHistory({
               {fmtPeriod(p)}
               {p.open > 0 && (
                 <span className={toDateStr(p.end) < toDateStr(new Date()) ? "sub" : "sub alert"}>
-                  {p.open} {p.open === 1 ? "Schicht" : "Schichten"} nicht bestätigt
+                  {p.open} nicht bestätigt
                 </span>
               )}
             </span>
