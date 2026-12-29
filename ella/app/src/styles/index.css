@@ -14,6 +14,17 @@
   --accent: #2f7358;
   --accent-strong: #225642;
   --accent-ink: #ffffff;
+  --accent-hover: #225642;
+  --accent-text: #2f7358; /* Akzent als Schrift oder Rahmen, --accent ist die Fläche */
+  --raised: #ffffff; /* gewählter Teil auf --sunken */
+  --field-line: rgba(28, 39, 37, 0.2);
+  --placeholder: #75827f;
+  --faint: #a9b3b0; /* nicht wählbar */
+  --dash: #8d9996;
+  --awning-light: #ffffff;
+  --backdrop: rgba(28, 39, 37, 0.4);
+  --shadow: 0 8px 24px rgba(28, 39, 37, 0.12);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235b6966' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
   --tint: #e2ece7;
   --early: #cbddd4;
   --sage: #a2bdb3;
@@ -21,9 +32,44 @@
   --bake-soft: #f6ead6;
   --alert: #a3401f;
   --alert-soft: #f8e6de;
+  --alert-ink: #ffffff;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  color-scheme: light dark;
   font-family: "Mulish", system-ui, sans-serif;
   font-size: 16px;
+}
+
+/* Dunkelmodus, folgt der Einstellung des Geräts. Tiefe entsteht über hellere
+   Flächen, nicht über Schatten. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131716;
+    --surface: #1c2220;
+    --sunken: #272e2c;
+    --raised: #3b4542;
+    --line: rgba(230, 240, 236, 0.12);
+    --field-line: rgba(230, 240, 236, 0.24);
+    --ink: #e8edeb;
+    --ink-soft: #a3afab;
+    --placeholder: #8b9793;
+    --faint: #66716e;
+    --dash: #7b8783;
+    --accent: #2f7a5c;
+    --accent-hover: #276a4f;
+    --accent-text: #82c4a7;
+    --accent-strong: #a6d9c3;
+    --tint: #24352f;
+    --early: #30493f;
+    --awning-light: #e8edeb;
+    --bake: #f0cb8c;
+    --bake-soft: #40321a;
+    --alert: #f2a58b;
+    --alert-soft: #45281e;
+    --alert-ink: #2b1009;
+    --backdrop: rgba(0, 0, 0, 0.6);
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a3afab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  }
 }
 
 * { box-sizing: border-box; }
@@ -99,7 +145,7 @@ a.avatar-link { display: grid; place-items: center; width: 44px; height: 44px; m
 /* ---- Buttons ---- */
 button { font: inherit; color: inherit; cursor: pointer; }
 button, a { -webkit-tap-highlight-color: transparent; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -117,7 +163,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   text-align: center;
   transition: background-color 120ms var(--ease), transform 120ms var(--ease);
 }
-.btn:hover { background: var(--accent-strong); }
+.btn:hover { background: var(--accent-hover); }
 .btn:active { transform: scale(0.98); }
 .btn.quiet { background: var(--tint); color: var(--accent-strong); }
 .btn.quiet:hover { background: var(--early); }
@@ -125,6 +171,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .btn.text:hover { background: var(--tint); }
 .btn.danger { color: var(--alert); }
 .btn.danger:hover { background: var(--alert-soft); }
+.btn.destructive { background: var(--alert); color: var(--alert-ink); }
+.btn.destructive:hover { background: var(--alert); filter: brightness(0.92); }
 .btn.full { width: 100%; }
 .btn:disabled { background: var(--sunken); color: var(--ink-soft); cursor: not-allowed; transform: none; }
 .btn.text:disabled { background: transparent; }
@@ -147,7 +195,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 .icon-btn:hover { background: var(--sunken); }
 .icon-btn svg { width: 20px; height: 20px; }
-.icon-btn.on { color: var(--accent); }
+.icon-btn.on { color: var(--accent-text); }
 .icon-btn.on svg { fill: currentColor; }
 
 .actions > .form { width: 100%; }
@@ -180,7 +228,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: 0 8px 24px rgba(28, 39, 37, 0.12);
+  box-shadow: var(--shadow);
   z-index: 41;
 }
 .notif-header { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 4px 4px 4px 16px; }
@@ -224,7 +272,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   font-weight: 500;
 }
 .nav-bar a svg { width: 20px; height: 20px; }
-.nav-bar a.active { color: var(--accent); font-weight: 600; }
+.nav-bar a.active { color: var(--accent-text); font-weight: 600; }
 
 /* ---- Markise (Schichtkarte) ---- */
 .sign { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
@@ -278,7 +326,7 @@ input, select, textarea {
   max-width: 100%;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid rgba(28, 39, 37, 0.2);
+  border: 1px solid var(--field-line);
   border-radius: 10px;
   background: var(--surface);
   color: var(--ink);
@@ -291,13 +339,13 @@ select {
   -webkit-appearance: none;
   padding-right: 32px;
   background: var(--surface)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235b6966' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
+    var(--select-arrow)
     no-repeat right 10px center;
   text-overflow: ellipsis;
 }
 textarea { display: block; width: 100%; resize: vertical; }
-input::placeholder, textarea::placeholder { color: #75827f; }
-input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+input::placeholder, textarea::placeholder { color: var(--placeholder); }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-text); outline-offset: -1px; border-color: transparent; }
 input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); flex: none; }
 .field { display: block; margin: 0 0 16px; }
 .field > input:not([type="number"]), .field > select { width: 100%; }
@@ -325,14 +373,14 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   font-size: 14px;
   font-weight: 500;
 }
-.segmented button.on { background: var(--surface); color: var(--ink); font-weight: 600; }
+.segmented button.on { background: var(--raised); color: var(--ink); font-weight: 600; }
 /* Jede Option trägt immer einen sichtbaren Rand, auch unausgewählt (Feedback:
    "fehlt die Abgrenzung zwischen den einzelnen Punkten"). */
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choices button {
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid rgba(28, 39, 37, 0.2);
+  border: 1px solid var(--field-line);
   border-radius: 10px;
   background: var(--surface);
   color: var(--ink);
@@ -411,7 +459,7 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   white-space: nowrap;
 }
 .slot.open { background: var(--surface); border: 1.5px dashed var(--alert); color: var(--alert); font-weight: 600; }
-.slot.missing { background: transparent; border: 1.5px dashed #8d9996; color: var(--ink-soft); }
+.slot.missing { background: transparent; border: 1.5px dashed var(--dash); color: var(--ink-soft); }
 
 /* ---- Bogen von unten ---- */
 .sheet-backdrop {
@@ -421,7 +469,7 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(28, 39, 37, 0.4);
+  background: var(--backdrop);
   animation: fade 160ms var(--ease);
 }
 .sheet {
@@ -460,13 +508,13 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid rgba(28, 39, 37, 0.2);
+  border: 1px solid var(--field-line);
   border-radius: 10px;
   background: var(--surface);
   text-align: left;
 }
 .date-field svg { width: 20px; height: 20px; color: var(--ink-soft); }
-.date-field[aria-expanded="true"] { border-color: var(--accent); }
+.date-field[aria-expanded="true"] { border-color: var(--accent-text); }
 .date-panel { margin-top: 8px; padding: 4px 8px 8px; border: 1px solid var(--line); border-radius: 14px; }
 .date-panel .period { padding-left: 8px; }
 .date-panel .period .icon-btn:last-child { margin-right: 0; }
@@ -484,7 +532,7 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   font-weight: 500;
 }
 .date-grid button:not(:disabled):hover { background: var(--tint); }
-.date-grid button.today { color: var(--accent); font-weight: 600; }
+.date-grid button.today { color: var(--accent-text); font-weight: 600; }
 .date-grid button.on, .date-grid button.on:hover { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .date-grid button.marked::after {
   content: "";
@@ -496,7 +544,7 @@ input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; ac
   border-radius: 50%;
   background: currentColor;
 }
-.date-grid button:disabled { color: #a9b3b0; cursor: not-allowed; }
+.date-grid button:disabled { color: var(--faint); cursor: not-allowed; }
 
 /* Sehr schmale Handys */
 @media (max-width: 379px) {

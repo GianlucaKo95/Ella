@@ -1,3 +1,5 @@
+import { tell } from "./dialog";
+
 // Fehler in verständlichem Deutsch melden. Der technische Originaltext von
 // Supabase/Browser (meist Englisch) gehört in die Konsole, nicht in die App.
 
@@ -17,5 +19,5 @@ export function errorText(error: unknown): string {
 /** fail("Schicht konnte nicht gelöscht werden", error) */
 export function fail(what: string, error: unknown) {
   console.error(what, error);
-  alert(`${what}. ${errorText(error)}`);
+  void tell(what, errorText(error));
 }

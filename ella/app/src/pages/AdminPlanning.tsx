@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { fetchAppSettings, notifyEmployees, supabase, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
+import { ask, tell } from "../lib/dialog";
 import { usePushToggle } from "../lib/push";
 import { PushToggleButton } from "../components/PushToggleButton";
 import { fmtDayLong, fmtDayShort, fmtRange, joinNames, roleLabel, shiftLabel, typeLabel } from "../lib/format";
@@ -467,7 +468,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
   async function deleteCakeItem(id: string) {
     const { error } = await supabase.from("cake_items").delete().eq("id", id);
     if (error) {
-      alert("Kuchen wird noch in der Backplanung verwendet und kann nicht gelöscht werden.");
+      void tell("Kuchen kann nicht gelöscht werden", "Er wird noch in der Backplanung verwendet.");
       return;
     }
     loadAll();
@@ -817,7 +818,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     // Rückmeldung) — der bisherige Code fing nur den Supabase-`error` ab,
     // ein unerwarteter Fehler danach (z. B. in notifyEmployees()) hätte die
     // Funktion unbemerkt abbrechen lassen, noch vor dem abschließenden
-    // alert(). try/catch um die ganze Funktion macht jeden solchen Fehler
+    // Hinweis. try/catch um die ganze Funktion macht jeden solchen Fehler
     // jetzt sichtbar statt ihn verschwinden zu lassen.
     try {
       const { data: publishedShifts, error } = await supabase
@@ -847,11 +848,11 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       // Feedback: "Auch das ist still. Ein Pop-Up wäre schon oder einfach eine
       // Meldung das der Plan veröffentlicht wurde." — bislang gab es außer dem
       // Neuladen der Liste keine sichtbare Bestätigung.
-      alert(
-        publishedShifts.length > 0
-          ? `Dienstplan für ${monthLabel(planMonth)} veröffentlicht (${publishedShifts.length} Schicht${publishedShifts.length === 1 ? "" : "en"}).`
-          : `Keine offenen Entwürfe für ${monthLabel(planMonth)} zu veröffentlichen.`
-      );
+      if (publishedShifts.length > 0) {
+        void tell("Dienstplan veröffentlicht", `${monthLabel(planMonth)}, ${publishedShifts.length} ${publishedShifts.length === 1 ? "Schicht" : "Schichten"}`);
+      } else {
+        void tell("Nichts zu veröffentlichen", `Für ${monthLabel(planMonth)} gibt es keine offenen Entwürfe.`);
+      }
       loadAll();
     } catch (e) {
       fail("Dienstplan konnte nicht veröffentlicht werden", e);
@@ -868,7 +869,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
     // Rückmeldung) — der bisherige Code fing nur den Supabase-`error` ab,
     // ein unerwarteter Fehler danach (z. B. in notifyEmployees()) hätte die
     // Funktion unbemerkt abbrechen lassen, noch vor dem abschließenden
-    // alert(). try/catch um die ganze Funktion macht jeden solchen Fehler
+    // Hinweis. try/catch um die ganze Funktion macht jeden solchen Fehler
     // jetzt sichtbar statt ihn verschwinden zu lassen.
     try {
       const { data: publishedEntries, error } = await supabase
@@ -896,11 +897,11 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       const notifyIds = employees.filter((e) => e.bake_team_id && publishedTeamIds.has(e.bake_team_id)).map((e) => e.id);
       notifyEmployees(notifyIds, "bake_plan_published", `Backplan für Woche ${weekLabel(planWeek)} veröffentlicht`, "/backen");
       setPublishWarningAck(false);
-      alert(
-        publishedEntries.length > 0
-          ? `Backplan für Woche ${weekLabel(planWeek)} veröffentlicht (${publishedEntries.length} Eintrag${publishedEntries.length === 1 ? "" : "e"}).`
-          : `Keine offenen Entwürfe für Woche ${weekLabel(planWeek)} zu veröffentlichen.`
-      );
+      if (publishedEntries.length > 0) {
+        void tell("Backplan veröffentlicht", `${weekLabel(planWeek)}, ${publishedEntries.length} Kuchen`);
+      } else {
+        void tell("Nichts zu veröffentlichen", `Für ${weekLabel(planWeek)} gibt es keine offenen Entwürfe.`);
+      }
       loadAll();
     } catch (e) {
       fail("Backplan konnte nicht veröffentlicht werden", e);
@@ -985,7 +986,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
       });
 
       if (result.planned.length === 0 && result.unfilled.length === 0) {
-        alert(`Für ${monthLabel(planMonth)} gibt es nichts automatisch zu besetzen (keine offenen Entwurfs-Schichten, Personalbedarf bereits gedeckt).`);
+        void tell("Nichts zu besetzen", `Für ${monthLabel(planMonth)} sind keine Entwurfs-Schichten offen und der Personalbedarf ist gedeckt.`);
         return;
       }
 
@@ -1007,12 +1008,18 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
               .join("\n") +
             (result.unfilled.length > 8 ? `\n• … und ${result.unfilled.length - 8} weitere` : "")
           : "";
-      const ok = confirm(
-        `${result.planned.length} Schichten für ${monthLabel(planMonth)} automatisch besetzen` +
-          (newCount > 0 ? ` (davon ${newCount} neu angelegt)` : "") +
-          `?\n\nBereits zugewiesene Schichten bleiben unverändert, das Ergebnis ist ein Entwurf.\n\nSchichten je Person danach: ${distribution}` +
-          unfilledText
-      );
+      if (result.planned.length === 0) {
+        void tell("Niemand verfügbar", unfilledText.trim());
+        return;
+      }
+      const ok = await ask({
+        title: `${result.planned.length} ${result.planned.length === 1 ? "Schicht" : "Schichten"} für ${monthLabel(planMonth)} besetzen?`,
+        text:
+          (newCount > 0 ? `Davon werden ${newCount} neu angelegt. ` : "") +
+          `Bereits zugewiesene Schichten bleiben unverändert, das Ergebnis ist ein Entwurf.\n\nSchichten je Person danach: ${distribution}` +
+          unfilledText,
+        confirm: "Besetzen"
+      });
       if (!ok) return;
 
       const perDateCount = new Map<string, number>();
@@ -1143,7 +1150,7 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                     <span className={selected ? "strong" : cannot ? "soft" : ""}>{emp.name}</span>
                     <span className={cannot ? "sub alert" : "sub"}>{text}</span>
                   </span>
-                  {selected && <span className="end strong" style={{ color: "var(--accent)" }}>Eingeteilt</span>}
+                  {selected && <span className="end strong" style={{ color: "var(--accent-text)" }}>Eingeteilt</span>}
                 </button>
               );
             })}
@@ -1156,9 +1163,10 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
             )}
             <button
               className="btn text danger"
-              onClick={() => {
-                const who = sheetShift.employee_id ? ` von ${employeeName(sheetShift.employee_id)}` : "";
-                if (!confirm(`Schicht${who} am ${fmtDayLong(date)} löschen?`)) return;
+              onClick={async () => {
+                const who = sheetShift.employee_id ? `${employeeName(sheetShift.employee_id)}, ` : "";
+                const text = `${who}${fmtDayLong(date)}, ${shiftLabel(sheetShift.shift_type, sheetShift.role_tag)}`;
+                if (!(await ask({ title: "Schicht löschen?", text, confirm: "Löschen", danger: true }))) return;
                 deleteShift(sheetShift.id);
                 setPlanSheet({ date, shiftId: null });
               }}
@@ -1503,7 +1511,10 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                                 />
                               </label>
                             </div>
-                            <button className="btn text danger flush" onClick={() => confirm(`${cakeItems.find((c) => c.id === b.cake_item_id)?.name ?? "Kuchen"} am ${fmtDayLong(d)} entfernen?`) && deleteBakeEntry(b.id)}>
+                            <button className="btn text danger flush" onClick={async () => {
+                                const text = `${cakeItems.find((c) => c.id === b.cake_item_id)?.name ?? "Kuchen"}, ${fmtDayLong(d)}`;
+                                if (await ask({ title: "Kuchen entfernen?", text, confirm: "Entfernen", danger: true })) deleteBakeEntry(b.id);
+                              }}>
                               Kuchen entfernen
                             </button>
                           </div>
@@ -1840,7 +1851,9 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                       {sd.frueh_exception && ", mit Frühschicht"}
                     </span>
                   </span>
-                  <button className="icon-btn" onClick={() => confirm(`${sd.label} entfernen?`) && deleteSpecialDay(sd.id)} aria-label={`${sd.label} entfernen`}>
+                  <button className="icon-btn" onClick={async () => {
+                      if (await ask({ title: "Sondertag entfernen?", text: `${sd.label}, ${fmtDayLong(sd.date)}`, confirm: "Entfernen", danger: true })) deleteSpecialDay(sd.id);
+                    }} aria-label={`${sd.label} entfernen`}>
                     <IconClose />
                   </button>
                 </div>
@@ -1864,7 +1877,9 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                       defaultValue={t.name}
                       onBlur={(e) => e.target.value.trim() && e.target.value !== t.name && renameBakeTeam(t.id, e.target.value.trim())}
                     />
-                    <button className="icon-btn" onClick={() => confirm(`${t.name} löschen?`) && deleteBakeTeam(t.id)} aria-label={`${t.name} löschen`}>
+                    <button className="icon-btn" onClick={async () => {
+                        if (await ask({ title: `${t.name} löschen?`, confirm: "Löschen", danger: true })) deleteBakeTeam(t.id);
+                      }} aria-label={`${t.name} löschen`}>
                       <IconClose />
                     </button>
                   </div>
@@ -2020,7 +2035,9 @@ export function AdminPlanning({ employee }: { employee: Employee }) {
                           onBlur={(e) => e.target.value !== (c.recipe_note ?? "") && updateCakeItem(c.id, { recipe_note: e.target.value || null })}
                         />
                       </label>
-                      <button className="btn text danger flush" onClick={() => confirm(`${c.name} mit Rezept löschen?`) && deleteCakeItem(c.id)}>
+                      <button className="btn text danger flush" onClick={async () => {
+                          if (await ask({ title: `${c.name} löschen?`, text: "Das Rezept wird mit gelöscht.", confirm: "Löschen", danger: true })) deleteCakeItem(c.id);
+                        }}>
                         Kuchen löschen
                       </button>
                     </div>

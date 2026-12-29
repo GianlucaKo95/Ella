@@ -13,7 +13,7 @@ export function Awning() {
         <path
           key={i}
           d={`M${i * 10} -1h10v10a5 4.5 0 0 1-10 0z`}
-          fill={i % 2 === 0 ? "var(--sage)" : "#fff"}
+          fill={i % 2 === 0 ? "var(--sage)" : "var(--awning-light)"}
           vectorEffect="non-scaling-stroke"
         />
       ))}
@@ -94,6 +94,8 @@ export function BillingPeriodNav({ billing }: { billing: ReturnType<typeof useBi
   );
 }
 
+let openSheets = 0;
+
 export function Sheet({ title, subtitle, onClose, children }: { title: string; subtitle?: ReactNode; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -104,6 +106,9 @@ export function Sheet({ title, subtitle, onClose, children }: { title: string; s
     ref.current?.focus();
     // Tastatur und Screenreader bleiben im Bogen, solange er offen ist.
     const onKey = (e: KeyboardEvent) => {
+      // Liegt eine Rückfrage über diesem Bogen, gehört die Taste ihr.
+      const sheets = document.querySelectorAll(".sheet");
+      if (sheets[sheets.length - 1] !== ref.current) return;
       if (e.key === "Escape") return close.current();
       if (e.key !== "Tab" || !ref.current) return;
       const items = ref.current.querySelectorAll<HTMLElement>("button:not(:disabled),select,input,textarea,a[href]");
@@ -120,11 +125,12 @@ export function Sheet({ title, subtitle, onClose, children }: { title: string; s
     };
     window.addEventListener("keydown", onKey);
     // Hintergrund nicht mitscrollen lassen, solange der Bogen offen ist.
-    const previous = document.body.style.overflow;
+    openSheets += 1;
     document.body.style.overflow = "hidden";
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
+      openSheets -= 1;
+      if (openSheets === 0) document.body.style.overflow = "";
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);

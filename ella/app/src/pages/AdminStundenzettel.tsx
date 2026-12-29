@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
+import { ask } from "../lib/dialog";
 import { toDateStr } from "../lib/dates";
 import { dayLabel, fetchBakeDays, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
 import { downloadCsv } from "../lib/csv";
@@ -249,8 +250,9 @@ export function AdminStundenzettel() {
 
   async function deleteRow(row: Row) {
     const what = isExtra(row) ? "Eintrag" : "Bestätigung";
-    const effect = isExtra(row) ? "" : ` ${row.baking ? "Der Backtermin" : "Die Schicht"} zählt dann mit 0 Stunden.`;
-    if (!confirm(`${what} von ${row.name} am ${fmtDayShort(row.date)} löschen?${effect}`)) return;
+    const effect = isExtra(row) ? "" : `. ${row.baking ? "Der Backtermin" : "Die Schicht"} zählt dann mit 0 Stunden.`;
+    const text = `${row.name}, ${fmtDayLong(row.date)}${effect}`;
+    if (!(await ask({ title: `${what} löschen?`, text, confirm: "Löschen", danger: true }))) return;
     const { error } = await supabase.from("timesheet_entries").delete().in("id", row.entryIds);
     finish(error);
   }

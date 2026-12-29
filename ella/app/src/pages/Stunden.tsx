@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
+import { ask } from "../lib/dialog";
 import { billingPeriod, toDateStr } from "../lib/dates";
 import { fmtDayShort, fmtHours, fmtRange } from "../lib/format";
 import { dayLabel, fetchBakeDays, groupShifts, mergeEntries, netHours, plannedEnd, plannedStart, splitEntry } from "../lib/workDays";
@@ -158,7 +159,8 @@ export function Stunden({ employee }: { employee: Employee }) {
   }
 
   async function deleteOwnEntry(entry: OwnEntry) {
-    if (!confirm(`Eintrag am ${fmtDayShort(entry.date)} löschen?`)) return;
+    const text = `${fmtDayShort(entry.date)}, ${entrySummary(entry)}`;
+    if (!(await ask({ title: "Eintrag löschen?", text, confirm: "Löschen", danger: true }))) return;
     const { error } = await supabase.from("timesheet_entries").delete().eq("id", entry.id);
     finish(error);
   }

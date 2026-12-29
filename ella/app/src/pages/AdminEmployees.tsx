@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { deleteEmployee, resetEmployeePassword, supabase } from "../lib/supabase";
 import { fail } from "../lib/errors";
+import { ask, tell } from "../lib/dialog";
 import { Avatar } from "../components/Avatar";
 import { IconChevronDown } from "../components/icons";
 
@@ -81,11 +82,10 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
   }
 
   async function resetPassword(e: EmployeeRow) {
-    if (!confirm(`Passwort von ${e.name} zurücksetzen? Die Person muss sich beim nächsten Login neu ein Passwort vergeben.`)) {
-      return;
-    }
+    const text = `${e.name} legt bei der nächsten Anmeldung selbst ein neues fest.`;
+    if (!(await ask({ title: "Passwort zurücksetzen?", text, confirm: "Zurücksetzen", danger: true }))) return;
     const error = await resetEmployeePassword(e.id);
-    if (error) alert(error);
+    if (error) void tell("Passwort wurde nicht zurückgesetzt", error);
     load();
   }
 
@@ -97,21 +97,16 @@ export function AdminEmployees({ currentEmployeeId }: { currentEmployeeId: strin
       .select("id", { count: "exact", head: true })
       .eq("employee_id", e.id);
     if (count) {
-      alert(
-        `${e.name} hat Stunden eingetragen und kann deshalb nicht gelöscht werden. ` +
-          `Nimm stattdessen den Haken bei „Aktiv, kann eingeplant werden“ heraus.`
+      void tell(
+        `${e.name} kann nicht gelöscht werden`,
+        "Es sind schon Stunden eingetragen. Nimm stattdessen den Haken bei „Aktiv, kann eingeplant werden“ heraus."
       );
       return;
     }
-    if (
-      !confirm(
-        `Mitarbeiter "${e.name}" endgültig löschen? Zugewiesene Schichten werden freigegeben, das Login-Konto wird entfernt. Das kann nicht rückgängig gemacht werden.`
-      )
-    ) {
-      return;
-    }
+    const text = "Zugewiesene Schichten werden frei und die Anmeldung wird entfernt. Das lässt sich nicht rückgängig machen.";
+    if (!(await ask({ title: `${e.name} endgültig löschen?`, text, confirm: "Löschen", danger: true }))) return;
     const error = await deleteEmployee(e.id);
-    if (error) alert(error);
+    if (error) void tell(`${e.name} wurde nicht gelöscht`, error);
     load();
   }
 

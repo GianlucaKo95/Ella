@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App";
+import { DialogHost } from "./components/DialogHost";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles/index.css";
 
@@ -17,6 +18,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <App />
+      <DialogHost />
     </ErrorBoundary>
   </React.StrictMode>
 );
