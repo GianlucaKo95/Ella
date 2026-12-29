@@ -164,13 +164,11 @@ export function AdminStundenzettel() {
 
   function exportCsv() {
     if (!period) return;
-    const header = ["Datum", "Mitarbeiter", "Schicht", "Geplant von", "Geplant bis", "Erfasst von", "Erfasst bis", "Pause (Min.)", "Stunden", "Bestätigt", "Notiz"];
+    const header = ["Datum", "Mitarbeiter", "Schicht", "Von", "Bis", "Pause (Min.)", "Stunden", "Bestätigt", "Notiz"];
     const body = rows.map((r) => [
       r.date,
       r.name,
       r.shift ? typeLabel(r.shift.shift_type) : "Zusätzlich",
-      r.shift ? r.shift.start_time.slice(0, 5) : "",
-      r.shift ? r.shift.end_time.slice(0, 5) : "",
       r.entry ? r.entry.actual_start.slice(0, 5) : "",
       r.entry ? r.entry.actual_end.slice(0, 5) : "",
       r.entry ? r.entry.break_minutes : "",
