@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { fetchAppSettings, notifyAdmins, supabase, type Employee } from "../lib/supabase";
 import { fail } from "../lib/errors";
 import {
@@ -15,8 +16,7 @@ import {
   toMonthStr
 } from "../lib/dates";
 import { fmtDayLong, fmtDayShort } from "../lib/format";
-import { vacationOn, type Vacation } from "../lib/vacations";
-import { Vacations } from "../components/Vacations";
+import { fetchVacations, vacationOn, type Vacation } from "../lib/vacations";
 
 // An Tagen mit Frühschicht wird zwischen "Früh/Küche"/"Früh/Service"/"Spät"/
 // "ganztags" unterschieden (Feedback: sonst kein Unterschied zwischen "kann
@@ -177,6 +177,10 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
 
   useEffect(() => {
     load();
+    fetchVacations(toDateStr(new Date()), undefined, employee.id).then(({ vacations: list, error }) => {
+      if (error) fail("Dein Urlaub konnte nicht geladen werden", error);
+      setVacations(list);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employee.id]);
 
@@ -359,11 +363,11 @@ export function Verfuegbarkeit({ employee }: { employee: Employee }) {
         )}
       </div>
 
-      <section style={{ marginBottom: 20 }}>
-        <h2>Urlaub</h2>
-        <p className="hint">An Urlaubstagen wirst du nicht eingeplant und musst unten nichts angeben.</p>
-        <Vacations employeeId={employee.id} employeeName={employee.name} self onLoaded={setVacations} />
-      </section>
+      {!loading && targetMonth && (
+        <p className="hint">
+          Urlaub trägst du im <Link to="/profil">Profil</Link> ein, die Tage sind hier dann erledigt.
+        </p>
+      )}
 
       {!loading && targetMonth && (
         <div className="fold">

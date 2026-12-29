@@ -42,7 +42,7 @@ export function Mehr({ employee }: { employee: Employee }) {
           <IconUser />
           <span className="grow">
             Profil
-            <span className="sub">Foto, Name, Passwort, Benachrichtigungen, Abmelden</span>
+            <span className="sub">Foto, Name, Urlaub, Passwort, Benachrichtigungen, Abmelden</span>
           </span>
           <IconChevronRight />
         </Link>

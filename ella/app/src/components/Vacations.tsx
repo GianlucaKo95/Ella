@@ -9,7 +9,7 @@ import { DatePicker } from "./DatePicker";
 import { IconClose } from "./icons";
 
 // Laufender und kommender Urlaub einer Person: für sich selbst unter
-// "Verfügbarkeit" oder als Admin unter "Team".
+// "Profil" oder als Admin unter "Team".
 export function Vacations({
   employeeId,
   employeeName,

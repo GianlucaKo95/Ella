@@ -300,6 +300,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .row .end { color: var(--ink-soft); text-align: right; flex: none; }
 .row svg { width: 18px; height: 18px; color: var(--ink-soft); }
 .row .icon-btn, .row .btn { margin: -4px 0; }
+.hint a { color: var(--accent-text); font-weight: 600; }
 a.btn { text-decoration: none; }
 a.row { color: inherit; text-decoration: none; }
 .sub { display: block; font-size: 14px; line-height: 20px; color: var(--ink-soft); }
