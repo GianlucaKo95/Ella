@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { removeMyAvatar, supabase, uploadMyAvatar, type Employee } from "../lib/supabase";
 import { usePushToggle } from "../lib/push";
+import { PasswordForm } from "../components/PasswordForm";
 import { PushToggleButton } from "../components/PushToggleButton";
 import { usePwaInstall } from "../lib/pwaInstall";
 import { Avatar } from "../components/Avatar";
@@ -104,6 +105,11 @@ export function Profil({ employee, onEmployeeChanged }: { employee: Employee; on
         </div>
         {nameSaved && <p className="hint">Gespeichert</p>}
       </div>
+
+      <section className="section">
+        <h2>Passwort</h2>
+        <PasswordForm employeeId={employee.id} name={employee.name} />
+      </section>
 
       <section className="section">
         <h2>Benachrichtigungen</h2>

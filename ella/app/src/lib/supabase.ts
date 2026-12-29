@@ -113,6 +113,23 @@ export async function signInWithName(employeeId: string, password: string): Prom
   return error ? "Falscher Name oder falsches Passwort" : null;
 }
 
+// Eigenes Passwort ändern. Die erneute Anmeldung prüft das aktuelle Passwort,
+// updateUser() allein verlangt es nicht.
+export async function changeMyPassword(employeeId: string, current: string, next: string): Promise<string | null> {
+  const offline = "Keine Verbindung. Prüfe dein Internet und versuche es noch einmal.";
+  const { error: checkError } = await supabase.auth.signInWithPassword({ email: loginEmail(employeeId), password: current });
+  if (checkError) {
+    if (checkError.status === 429) return "Zu viele Versuche. Warte ein paar Minuten.";
+    return checkError.status === 400 ? "Das aktuelle Passwort stimmt nicht" : offline;
+  }
+  const { error } = await supabase.auth.updateUser({ password: next });
+  if (!error) return null;
+  console.error("Passwort ändern", error);
+  if (error.code === "weak_password") return "Das neue Passwort ist zu einfach, nimm ein längeres";
+  if (error.code === "same_password") return "Das neue Passwort ist dasselbe wie das aktuelle";
+  return error.status ? "Das Passwort wurde nicht geändert. Bitte versuche es noch einmal." : offline;
+}
+
 // Admin setzt das Passwort eines Mitarbeiters zurück (löscht dessen
 // Login-Konto, employees.auth_user_id wird wieder null) — die Person legt
 // beim nächsten Login-Versuch wie beim allerersten Mal ein neues Passwort
